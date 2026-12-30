@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Keychain Studio</string>
+    <string name="service_name">Keychain Sync Service</string>
+</resources>
