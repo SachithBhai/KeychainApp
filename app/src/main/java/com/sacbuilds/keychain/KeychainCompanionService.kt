@@ -38,8 +38,8 @@ import java.net.URLEncoder
  * OS-managed companion service that completely replaces Automate:
  *  1. Reads ALL music players via MediaSessionManager -> instant song title (<25ms)
  *     + offline-cached / fast LRCLIB synced lyrics + exact millisecond Play/Pause/Seek.
- *  2. Mirrors selected app notifications -> smart summary filter + auto-dismiss when read.
- *  3. Maintains silent BLE auto-reconnect + periodic weather refresh.
+ *  2. Mirrors selected app notifications -> OTP/Banking Guard + summary filter + auto-dismiss.
+ *  3. Maintains silent BLE auto-reconnect + deduplicated periodic weather refresh.
  */
 class KeychainCompanionService : NotificationListenerService() {
 
@@ -59,6 +59,8 @@ class KeychainCompanionService : NotificationListenerService() {
     private var lastPushedPosMs = -1L
     private var lastPushTimeMs = 0L
     private var lyricFetchJob: Job? = null
+    private var weatherLoopJob: Job? = null
+    private var connObserveJob: Job? = null
     private var lastMirroredNotifKey: String? = null
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -90,12 +92,26 @@ class KeychainCompanionService : NotificationListenerService() {
         startMediaSessionMonitor()
         KeychainBleManager.autoReconnectIfSaved()
 
-        // Periodic background weather refresh (every 30 mins while connected)
-        scope.launch {
+        // Cancel any previous loops on service rebind so duplicates never accumulate
+        weatherLoopJob?.cancel()
+        weatherLoopJob = scope.launch {
             while (isActive) {
                 delay(30 * 60 * 1000L)
                 if (KeychainBleManager.isConnected()) {
                     KeychainBleManager.syncWeather(prefs.weatherCity)
+                }
+            }
+        }
+
+        // Push currently playing track automatically the moment BLE finishes connecting
+        connObserveJob?.cancel()
+        connObserveJob = scope.launch {
+            KeychainBleManager.connStatus.collect { st ->
+                if (st == BleConnStatus.CONNECTED) {
+                    delay(350) // Let SYNC/TIME settle first
+                    lastTrackKey = ""
+                    lastPushedPlayState = -1
+                    pushCurrentMedia(forceLyrics = true)
                 }
             }
         }
@@ -163,6 +179,7 @@ class KeychainCompanionService : NotificationListenerService() {
         try {
             mediaSessionMgr = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
             val comp = ComponentName(this, KeychainCompanionService::class.java)
+            try { mediaSessionMgr?.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) {}
             mediaSessionMgr?.addOnActiveSessionsChangedListener(sessionsListener, comp)
             val initial = mediaSessionMgr?.getActiveSessions(comp)
             attachBestMediaController(initial)
@@ -244,7 +261,6 @@ class KeychainCompanionService : NotificationListenerService() {
         val isNewTrack = (trackKey != lastTrackKey) || forceLyrics
         val now = SystemClock.elapsedRealtime()
 
-        // Debounce duplicate identical updates within 400ms (unless play/pause or seek happened)
         val expectedPos = if (lastPushedPlayState == 1) lastPushedPosMs + (now - lastPushTimeMs) else lastPushedPosMs
         val seekDelta = kotlin.math.abs(posMs - expectedPos)
         if (!isNewTrack && playState == lastPushedPlayState && seekDelta < 1200L && (now - lastPushTimeMs) < 1500L) {
@@ -257,12 +273,11 @@ class KeychainCompanionService : NotificationListenerService() {
         lastPushTimeMs = now
 
         if (!isNewTrack) {
-            // Instant Play / Pause / Seek millisecond sync packet!
             KeychainBleManager.pushMediaState(playState, posMs, durMs, false, title, artist)
             return
         }
 
-        // New track detected! Check offline cache first for true 0ms delay!
+        // Check offline cache first for true 0ms delay!
         val cached = prefs.getCachedLyrics(artist, title)
         if (cached != null) {
             KeychainBleManager.pushMediaState(playState, posMs, cached.durationMs, true, title, artist)
@@ -273,15 +288,15 @@ class KeychainCompanionService : NotificationListenerService() {
             return
         }
 
-        // Stage 1: Push track title immediately (<25ms!) so OLED switches right away
+        // Stage 1: Push track title immediately (<25ms!)
         KeychainBleManager.pushMediaState(playState, posMs, durMs, true, title, artist)
-        KeychainBleManager.log("Now Playing: $title - $artist")
+        if (playState == 1) KeychainBleManager.log("Now Playing: $title - $artist")
 
         // Stage 2: Fetch LRCLIB on phone's fast network, cache forever, push & re-lock timestamp
         lyricFetchJob?.cancel()
         lyricFetchJob = scope.launch {
             val res = fetchLrclib(artist, title, album, durMs)
-            if (trackKey != lastTrackKey) return@launch // User already skipped to next song
+            if (trackKey != lastTrackKey) return@launch
             if (res != null) {
                 prefs.saveCachedLyrics(artist, title, res.text, res.synced, res.durationMs)
                 KeychainBleManager.pushLyricsChunked(res.text, res.synced)
@@ -303,7 +318,6 @@ class KeychainCompanionService : NotificationListenerService() {
         val encA = URLEncoder.encode(cleanArt, "UTF-8")
         val encT = URLEncoder.encode(cleanTit, "UTF-8")
 
-        // 1. Fast direct lookup
         try {
             var url = "https://lrclib.net/api/get?artist_name=$encA&track_name=$encT"
             if (album.isNotBlank()) url += "&album_name=${URLEncoder.encode(album, "UTF-8")}"
@@ -312,7 +326,6 @@ class KeychainCompanionService : NotificationListenerService() {
         } catch (_: Exception) {
         }
 
-        // 2. Fallback search
         try {
             val q = URLEncoder.encode("$cleanArt $cleanTit", "UTF-8")
             val arr = JSONArray(KeychainBleManager.httpGet("https://lrclib.net/api/search?q=$q"))
@@ -339,7 +352,7 @@ class KeychainCompanionService : NotificationListenerService() {
     }
 
     // =========================================================================
-    //  2. Smart Notification Mirroring + Auto-Dismiss
+    //  2. Smart Notification Mirroring + OTP Guard + Auto-Dismiss
     // =========================================================================
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -348,14 +361,12 @@ class KeychainCompanionService : NotificationListenerService() {
         if (pkg == packageName) return
 
         val n = sbn.notification ?: return
-        // Ignore group summaries ("3 new messages"), ongoing notifications & media players
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if (n.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true) return
 
         if (!prefs.isPackageAllowed(pkg)) return
 
-        // Optional: stay quiet if user is already looking at their unlocked phone screen
         if (prefs.quietWhenScreenOn) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             if (pm?.isInteractive == true) return
@@ -374,6 +385,12 @@ class KeychainCompanionService : NotificationListenerService() {
             pkg.substringAfterLast('.').uppercase()
         }
 
+        // Privacy Guard: never display OTPs, 2FA codes, or banking PINs on the glowing OLED
+        if (prefs.blockOtpAlerts && KeychainProtocol.containsSensitiveOtp(title, text)) {
+            KeychainBleManager.log("OTP Guard blocked sensitive alert [$appLabel]")
+            return
+        }
+
         lastMirroredNotifKey = sbn.key
         KeychainBleManager.pushNotification(
             app = appLabel,
@@ -382,11 +399,10 @@ class KeychainCompanionService : NotificationListenerService() {
             sec = 12,
             pin = false
         )
-        KeychainBleManager.log("Alert mirrored: [$appLabel] $title")
+        KeychainBleManager.log("Alert mirrored: [$appLabel]")
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        // Two-way auto-dismiss: if user reads/swipes the alert on phone, clear it on OLED!
         if (sbn.key == lastMirroredNotifKey && KeychainBleManager.isConnected()) {
             lastMirroredNotifKey = null
             KeychainBleManager.dismissNotification()

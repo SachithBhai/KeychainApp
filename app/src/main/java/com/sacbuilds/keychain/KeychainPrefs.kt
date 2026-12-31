@@ -6,7 +6,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * Stores paired device info, allowed notification apps, weather city,
+ * Stores paired device info, allowed notification apps, OTP guard, weather city,
  * and an offline disk cache for LRCLIB lyrics (enables 0ms repeat-song lyrics).
  */
 class KeychainPrefs(context: Context) {
@@ -16,6 +16,7 @@ class KeychainPrefs(context: Context) {
     private val cacheDir = File(appCtx.filesDir, "lyrics_cache").apply { mkdirs() }
 
     companion object {
+        // SMS is intentionally OFF by default to keep bank OTPs private; users can opt in under Alerts.
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.whatsapp",
             "com.whatsapp.w4b",
@@ -23,7 +24,6 @@ class KeychainPrefs(context: Context) {
             "com.google.android.gm",
             "com.google.android.calendar",
             "com.google.android.apps.tasks",
-            "com.google.android.apps.messaging",
             "org.telegram.messenger",
             "com.discord",
             "com.android.dialer",
@@ -39,6 +39,10 @@ class KeychainPrefs(context: Context) {
         get() = prefs.getString("last_name", "Keychain") ?: "Keychain"
         set(value) = prefs.edit().putString("last_name", value).apply()
 
+    var userDisconnected: Boolean
+        get() = prefs.getBoolean("user_disconnected", false)
+        set(value) = prefs.edit().putBoolean("user_disconnected", value).apply()
+
     var weatherCity: String
         get() = prefs.getString("weather_city", "Bengaluru") ?: "Bengaluru"
         set(value) = prefs.edit().putString("weather_city", value).apply()
@@ -46,6 +50,10 @@ class KeychainPrefs(context: Context) {
     var quietWhenScreenOn: Boolean
         get() = prefs.getBoolean("quiet_screen_on", false)
         set(value) = prefs.edit().putBoolean("quiet_screen_on", value).apply()
+
+    var blockOtpAlerts: Boolean
+        get() = prefs.getBoolean("block_otp_alerts", true)
+        set(value) = prefs.edit().putBoolean("block_otp_alerts", value).apply()
 
     var use24Hour: Boolean
         get() = prefs.getBoolean("use_24h", false)

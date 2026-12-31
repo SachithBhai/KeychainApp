@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,6 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -66,6 +70,7 @@ private val CardBorder = Color(0x26FFFFFF)
 private val SkyAccent  = Color(0xFF38BDF8)
 private val IndigoAcc  = Color(0xFF818CF8)
 private val Emerald    = Color(0xFF34D399)
+private val Amber      = Color(0xFFFBBF24)
 private val Rose       = Color(0xFFFB7185)
 private val TextMain   = Color(0xFFF1F5F9)
 private val TextMuted  = Color(0xFF94A3B8)
@@ -109,6 +114,7 @@ private enum class StudioTab(val label: String, val icon: ImageVector) {
 @Composable
 fun KeychainStudioApp() {
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { KeychainPrefs(ctx) }
 
     val connStatus by KeychainBleManager.connStatus.collectAsState()
@@ -122,7 +128,6 @@ fun KeychainStudioApp() {
     var currentTab by remember { mutableStateOf(StudioTab.HOME) }
     var showPairSheet by remember { mutableStateOf(false) }
 
-    // Permissions status state (refreshes when user returns from Settings)
     var hasBtPerm by remember { mutableStateOf(checkBlePermissions(ctx)) }
     var hasNotifPerm by remember { mutableStateOf(isNotifListenerEnabled(ctx)) }
     var hasBatteryOptOut by remember { mutableStateOf(isIgnoringBatteryOpts(ctx)) }
@@ -134,11 +139,17 @@ fun KeychainStudioApp() {
         if (hasBtPerm) KeychainBleManager.autoReconnectIfSaved()
     }
 
-    // Periodically re-check system permissions when returning from Android Settings
-    LaunchedEffect(currentTab, showPairSheet) {
-        hasBtPerm = checkBlePermissions(ctx)
-        hasNotifPerm = isNotifListenerEnabled(ctx)
-        hasBatteryOptOut = isIgnoringBatteryOpts(ctx)
+    // Refresh setup checklist immediately whenever user returns from Android Settings!
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasBtPerm = checkBlePermissions(ctx)
+                hasNotifPerm = isNotifListenerEnabled(ctx)
+                hasBatteryOptOut = isIgnoringBatteryOpts(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Toggle Draw Mode on OLED automatically when entering/leaving Canvas tab
@@ -195,7 +206,6 @@ fun KeychainStudioApp() {
                 .padding(innerPad)
                 .padding(horizontal = 14.dp)
         ) {
-            // One-tap onboarding checklist for non-technical buyers (hides once complete!)
             if (!hasBtPerm || !hasNotifPerm || !hasBatteryOptOut) {
                 SetupChecklistCard(
                     hasBt = hasBtPerm,
@@ -219,6 +229,17 @@ fun KeychainStudioApp() {
                 Spacer(Modifier.height(10.dp))
             }
 
+            if (connStatus == BleConnStatus.PAIRING) {
+                GlassCard(borderColor = Amber.copy(alpha = 0.65f)) {
+                    Text("Encrypted Pairing In Progress", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Amber)
+                    Text(
+                        "Type the 6-digit PIN glowing on your Keychain OLEDs into the Android pairing popup.",
+                        fontSize = 12.sp, color = TextMain
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (currentTab) {
                     StudioTab.HOME -> HomeScreen(st, telem, logs, prefs)
@@ -231,8 +252,10 @@ fun KeychainStudioApp() {
         }
     }
 
-    // BLE Pairing Bottom Sheet
+    // BLE Pairing & Device Management Bottom Sheet
     if (showPairSheet) {
+        val savedMac = KeychainBleManager.savedDeviceMac()
+        val savedName = KeychainBleManager.savedDeviceName()
         ModalBottomSheet(
             onDismissRequest = {
                 showPairSheet = false
@@ -252,32 +275,58 @@ fun KeychainStudioApp() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Pair Your Keychain", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (connStatus == BleConnStatus.CONNECTED) {
-                            TextButton(onClick = { KeychainBleManager.disconnect(forgetDevice = false) }) {
-                                Text("Disconnect", color = Rose)
-                            }
-                        }
-                        TextButton(onClick = { KeychainBleManager.startScan() }) {
-                            Text("Rescan", color = SkyAccent)
-                        }
+                    TextButton(onClick = { KeychainBleManager.startScan() }) {
+                        Text("Rescan", color = SkyAccent)
                     }
                 }
                 Text(
-                    "Power on your keychain — it appears automatically as Keychain-XXXX.",
+                    "Encrypted BLE pairing — first connection asks for the 6-digit PIN shown on your OLEDs.",
                     fontSize = 12.sp, color = TextMuted
                 )
+
+                // Saved / Active Keychain Controls (Reconnect, Sticky Disconnect, Forget)
+                if (!savedMac.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlassCard(borderColor = if (connStatus == BleConnStatus.CONNECTED) Emerald.copy(alpha = 0.5f) else CardBorder) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Saved: $savedName", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextMain)
+                                Text(savedMac, fontSize = 11.sp, color = TextMuted, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (connStatus == BleConnStatus.CONNECTED || connStatus == BleConnStatus.CONNECTING || connStatus == BleConnStatus.PAIRING) {
+                                    SmallPillBtn("Disconnect", danger = true) {
+                                        KeychainBleManager.disconnect()
+                                    }
+                                } else {
+                                    SmallPillBtn("Reconnect", active = true) {
+                                        showPairSheet = false
+                                        KeychainBleManager.connectToMac(savedMac, savedName, autoConnect = false)
+                                    }
+                                }
+                                SmallPillBtn("Forget", danger = true) {
+                                    KeychainBleManager.forgetDevice()
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
 
                 if (scanned.isEmpty()) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = SkyAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                             Spacer(Modifier.height(10.dp))
-                            Text("Searching nearby BLE devices...", color = TextMuted, fontSize = 13.sp)
+                            Text("Searching nearby Keychain BLE devices...", color = TextMuted, fontSize = 13.sp)
                         }
                     }
                 } else {
@@ -347,14 +396,15 @@ private fun StudioTopBar(
             Spacer(Modifier.width(10.dp))
             Column {
                 Text("Keychain Studio", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextMain)
-                val sub = if (tempC != 0f) "${tempC.roundToInt()}°C · ${if (humidity >= 0) "$humidity%" else "--"} · Pure BLE"
-                else "Pure BLE · Zero IP Setup"
+                val sub = if (tempC != 0f) "${tempC.roundToInt()}°C · ${if (humidity >= 0) "$humidity%" else "--"} · Encrypted BLE"
+                else "Encrypted BLE · sac.builds"
                 Text(sub, fontSize = 11.sp, color = TextMuted)
             }
         }
 
         val (pillColor, pillLabel) = when (connStatus) {
             BleConnStatus.CONNECTED -> Emerald to connName.ifBlank { "Live" }
+            BleConnStatus.PAIRING -> Amber to "Enter PIN"
             BleConnStatus.CONNECTING -> SkyAccent to "Linking..."
             BleConnStatus.SCANNING -> SkyAccent to "Scanning"
             BleConnStatus.DISCONNECTED -> TextMuted to "Pair BLE"
@@ -436,7 +486,6 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Quick Mode Presets
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PresetChip("Desk", Modifier.weight(1f)) { KeychainBleManager.sendCmd("ML,3;MR,1;BR,160;EC,0;IO,0") }
             PresetChip("Music", Modifier.weight(1f)) { KeychainBleManager.sendCmd("ML,1;MR,2;BR,200;EC,0;SM,1;IO,0") }
@@ -444,7 +493,6 @@ private fun HomeScreen(
             PresetChip("Saver", Modifier.weight(1f)) { KeychainBleManager.sendCmd("BR,60;EC,1;IO,1") }
         }
 
-        // Live Music & Zero-Delay Lyrics Hero Card
         GlassCard(borderColor = if (telem.playing) SkyAccent.copy(alpha = 0.5f) else CardBorder) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 val badge = when {
@@ -503,7 +551,6 @@ private fun HomeScreen(
             }
         }
 
-        // OLED Quick Peek (5s) + Sync Now
         GlassCard {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("OLED Quick Peek (5s)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
@@ -521,7 +568,6 @@ private fun HomeScreen(
             }
         }
 
-        // Activity Log
         GlassCard {
             Text("Live Sync Log", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextMuted)
             Spacer(Modifier.height(6.dp))
@@ -565,9 +611,7 @@ private fun FacesScreen(st: KeychainState) {
             }
         }
 
-        val faceList = st.faces.ifEmpty {
-            listOf("Flame", "Angry", "Smile", "Gengar", "Headlights", "Kiss", "Sleepy", "Smirkcry", "Sneezing", "Wheel", "Glitch_eye", "Love", "Meteor")
-        }
+        val faceList = st.faces.ifEmpty { KeychainProtocol.FALLBACK_FACES }
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(100.dp),
@@ -592,9 +636,9 @@ private fun FacesScreen(st: KeychainState) {
                         .border(1.dp, if (active) SkyAccent else CardBorder, RoundedCornerShape(14.dp))
                         .clickable {
                             when (target) {
-                                "left" -> KeychainBleManager.sendCmd("FL,$idx")
-                                "right" -> KeychainBleManager.sendCmd("FR,$idx")
-                                else -> KeychainBleManager.sendCmd("FB,$idx")
+                                "left" -> KeychainBleManager.sendCmd("H,0;FL,$idx")
+                                "right" -> KeychainBleManager.sendCmd("H,0;FR,$idx")
+                                else -> KeychainBleManager.sendCmd("H,0;FB,$idx")
                             }
                         }
                         .padding(vertical = 14.dp, horizontal = 6.dp),
@@ -615,18 +659,20 @@ private fun FacesScreen(st: KeychainState) {
 }
 
 // =============================================================================
-//  Tab 3: Live 128x64 Monochrome Touch Canvas + Instant BLE Text Stamp
+//  Tab 3: Persistent 128x64 Touch Canvas + Throttled BLE Strokes + Text Stamp
 // =============================================================================
 
 @Composable
 private fun CanvasScreen(st: KeychainState) {
-    // 128x64 monochrome pixel grid stored locally for crisp instant display & full-frame push
-    val pixels = remember { BooleanArray(128 * 64) }
-    var version by remember { mutableIntStateOf(0) }
+    val pixels = KeychainBleManager.canvasPixels
+    val version by KeychainBleManager.canvasVersion.collectAsState()
     var erasing by remember { mutableStateOf(false) }
     var penSize by remember { mutableFloatStateOf(2f) }
     var stampText by remember { mutableStateOf("") }
+    var clearBeforeStamp by remember { mutableStateOf(true) }
     var lastPt by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastSentPt by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastSendMs by remember { mutableLongStateOf(0L) }
 
     fun plotCircle(cx: Int, cy: Int, r: Int, on: Boolean) {
         val rr = r * r
@@ -655,25 +701,17 @@ private fun CanvasScreen(st: KeychainState) {
         }
     }
 
-    fun pushFullFrame() {
-        val raw = ByteArray(1024)
-        for (n in 0 until 8192) {
-            if (pixels[n]) {
-                raw[n shr 3] = (raw[n shr 3].toInt() or (0x80 shr (n and 7))).toByte()
-            }
-        }
-        KeychainBleManager.pushCanvasFrame(raw)
-    }
-
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         GlassCard {
-            Text("Live 128\u00D764 OLED Canvas", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Live 128\u00D764 OLED Canvas", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
+                SmallPillBtn("Resync OLED") { KeychainBleManager.pushCurrentCanvasPixels() }
+            }
             Spacer(Modifier.height(8.dp))
 
-            // 2:1 Pixel Canvas matching exact OLED aspect ratio
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -687,7 +725,7 @@ private fun CanvasScreen(st: KeychainState) {
                             val y = (offset.y / size.height * 64f).toInt().coerceIn(0, 63)
                             val sz = penSize.roundToInt()
                             plotCircle(x, y, sz / 2, !erasing)
-                            version++
+                            KeychainBleManager.bumpCanvasVersion()
                             KeychainBleManager.sendCmd("${if (erasing) "E" else "P"},$x,$y,$sz")
                         }
                     }
@@ -698,12 +736,22 @@ private fun CanvasScreen(st: KeychainState) {
                                 val y = (offset.y / size.height * 64f).toInt().coerceIn(0, 63)
                                 val sz = penSize.roundToInt()
                                 lastPt = x to y
+                                lastSentPt = x to y
+                                lastSendMs = SystemClock.elapsedRealtime()
                                 plotCircle(x, y, sz / 2, !erasing)
-                                version++
-                                KeychainBleManager.sendCmd("${if (erasing) "E" else "P"},$x,$y,$sz")
+                                KeychainBleManager.bumpCanvasVersion()
+                                KeychainBleManager.sendStroke("${if (erasing) "E" else "P"},$x,$y,$sz")
                             },
-                            onDragEnd = { lastPt = null },
-                            onDragCancel = { lastPt = null },
+                            onDragEnd = {
+                                lastPt = null
+                                lastSentPt = null
+                                // Guaranteed gap-free frame sync when finger lifts!
+                                KeychainBleManager.pushCurrentCanvasPixels()
+                            },
+                            onDragCancel = {
+                                lastPt = null
+                                lastSentPt = null
+                            },
                             onDrag = { change, _ ->
                                 val x = (change.position.x / size.width * 128f).toInt().coerceIn(0, 127)
                                 val y = (change.position.y / size.height * 64f).toInt().coerceIn(0, 63)
@@ -712,10 +760,18 @@ private fun CanvasScreen(st: KeychainState) {
                                     val sz = penSize.roundToInt()
                                     plotLine(prev.first, prev.second, x, y, sz, !erasing)
                                     lastPt = x to y
-                                    version++
-                                    KeychainBleManager.sendCmd(
-                                        "${if (erasing) "EL" else "L"},${prev.first},${prev.second},$x,$y,$sz"
-                                    )
+                                    KeychainBleManager.bumpCanvasVersion()
+
+                                    // Throttle live BLE stroke packets to ~28ms so queue never overflows
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastSendMs >= 28L) {
+                                        val from = lastSentPt ?: prev
+                                        KeychainBleManager.sendStroke(
+                                            "${if (erasing) "EL" else "L"},${from.first},${from.second},$x,$y,$sz"
+                                        )
+                                        lastSentPt = x to y
+                                        lastSendMs = now
+                                    }
                                 }
                             }
                         )
@@ -723,7 +779,7 @@ private fun CanvasScreen(st: KeychainState) {
             ) {
                 Canvas(Modifier.fillMaxSize()) {
                     @Suppress("UNUSED_VARIABLE")
-                    val v = version // Force redraw when pixels change
+                    val v = version
                     val cellW = size.width / 128f
                     val cellH = size.height / 64f
                     val fg = if (st.invDraw) Color.Black else Color.White
@@ -746,7 +802,8 @@ private fun CanvasScreen(st: KeychainState) {
                     KeychainBleManager.sendCmd("ID,${if (st.invDraw) 0 else 1}")
                 }
                 SmallPillBtn("Clear", Modifier.weight(1f), danger = true) {
-                    pixels.fill(false); version++
+                    pixels.fill(false)
+                    KeychainBleManager.bumpCanvasVersion()
                     KeychainBleManager.sendCmd("CLR")
                 }
             }
@@ -759,14 +816,20 @@ private fun CanvasScreen(st: KeychainState) {
             }
         }
 
-        // Instant Text Stamp (Renders crisp 128x64 text & pushes in ~60ms over BLE!)
+        // Instant Text Stamp (supports Unicode / Kannada / Hindi / Emoji via Android font rasterizer!)
         GlassCard {
-            Text("Stamp Text to OLED", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Stamp Text to OLED", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
+                SmallPillBtn(
+                    if (clearBeforeStamp) "Clear First: ON" else "Layer: ON",
+                    active = clearBeforeStamp
+                ) { clearBeforeStamp = !clearBeforeStamp }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = stampText,
                 onValueChange = { stampText = it.take(40) },
-                placeholder = { Text("Type message to stamp...") },
+                placeholder = { Text("Type text (any language!) to stamp...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -774,6 +837,7 @@ private fun CanvasScreen(st: KeychainState) {
             Button(
                 onClick = {
                     if (stampText.isBlank()) return@Button
+                    if (clearBeforeStamp) pixels.fill(false)
                     val bmp = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
                     val c = AndroidCanvas(bmp)
                     c.drawColor(AndroidColor.BLACK)
@@ -799,8 +863,8 @@ private fun CanvasScreen(st: KeychainState) {
                             }
                         }
                     }
-                    version++
-                    pushFullFrame()
+                    KeychainBleManager.bumpCanvasVersion()
+                    KeychainBleManager.pushCurrentCanvasPixels()
                 },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = SkyAccent, contentColor = BgDark)
@@ -812,7 +876,7 @@ private fun CanvasScreen(st: KeychainState) {
 }
 
 // =============================================================================
-//  Tab 4: Alerts (Clean App Toggle Picker + Quick Notification Tester)
+//  Tab 4: Alerts (OTP Privacy Guard + App Toggle Picker + Quick Tester)
 // =============================================================================
 
 @Composable
@@ -821,6 +885,7 @@ private fun AlertsScreen(prefs: KeychainPrefs) {
     var apps by remember { mutableStateOf<List<AppToggleItem>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var quietScreenOn by remember { mutableStateOf(prefs.quietWhenScreenOn) }
+    var blockOtp by remember { mutableStateOf(prefs.blockOtpAlerts) }
     var testTitle by remember { mutableStateOf("Reminder") }
     var testMsg by remember { mutableStateOf("Drink water & stretch!") }
 
@@ -850,7 +915,6 @@ private fun AlertsScreen(prefs: KeychainPrefs) {
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Quick Reminder / Test Alert Pusher
         GlassCard {
             Text("Send Quick Alert to OLED", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
             Spacer(Modifier.height(6.dp))
@@ -877,8 +941,17 @@ private fun AlertsScreen(prefs: KeychainPrefs) {
             }
         }
 
-        // Smart Filtering + Installed App Toggles
         GlassCard(modifier = Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("OTP & Banking Privacy Guard", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Emerald)
+                    Text("Blocks OTPs, 2FA codes & CVVs from glowing on OLED", fontSize = 11.sp, color = TextMuted)
+                }
+                Switch(
+                    checked = blockOtp,
+                    onCheckedChange = { blockOtp = it; prefs.blockOtpAlerts = it }
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Quiet When Phone Is Unlocked", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = TextMain)
@@ -926,14 +999,24 @@ private fun AlertsScreen(prefs: KeychainPrefs) {
 }
 
 // =============================================================================
-//  Tab 5: Config (Timer/Stopwatch, Dual OLED Routing, Weather, Brightness, Power)
+//  Tab 5: Config (Timer/Stopwatch, Dual OLED Routing, Clock/Dim/Scroll, Power)
 // =============================================================================
 
 @Composable
 private fun ConfigScreen(st: KeychainState, tools: ToolTelemetry, prefs: KeychainPrefs) {
     var bri by remember(st.brightness) { mutableFloatStateOf(st.brightness.toFloat()) }
+    var scrollSpd by remember(st.scrollSpeed) { mutableFloatStateOf(st.scrollSpeed.toFloat()) }
     var cityIn by remember { mutableStateOf(prefs.weatherCity) }
     var cacheMsg by remember { mutableStateOf("") }
+
+    fun pushDisplayPrefs(
+        use24: Boolean = st.use24,
+        nf: Int = st.nightFrom,
+        nt: Int = st.nightTo,
+        spd: Int = scrollSpd.roundToInt()
+    ) {
+        KeychainBleManager.sendPrefs(st.tzMin, use24, nf, nt, spd, st.city.ifBlank { cityIn })
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -983,7 +1066,37 @@ private fun ConfigScreen(st: KeychainState, tools: ToolTelemetry, prefs: Keychai
             }
         }
 
-        // Brightness & Power
+        // Clock, Night-Dim Schedule & Lyric Scroll Speed
+        GlassCard {
+            Text("Clock, Night-Dim & Scroll", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Clock Format", fontSize = 13.sp, color = TextMain)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallPillBtn("12-Hour", active = !st.use24) { pushDisplayPrefs(use24 = false) }
+                    SmallPillBtn("24-Hour", active = st.use24) { pushDisplayPrefs(use24 = true) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HourStepper("Dim From", st.nightFrom, Modifier.weight(1f)) { pushDisplayPrefs(nf = it) }
+                HourStepper("Dim Until", st.nightTo, Modifier.weight(1f)) { pushDisplayPrefs(nt = it) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Scroll ${scrollSpd.roundToInt()} px/s", fontSize = 12.sp, color = TextMuted)
+                Spacer(Modifier.width(8.dp))
+                Slider(
+                    value = scrollSpd,
+                    onValueChange = { scrollSpd = it },
+                    onValueChangeFinished = { pushDisplayPrefs(spd = scrollSpd.roundToInt()) },
+                    valueRange = 10f..60f,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Brightness, Idle Sleep & Power
         GlassCard {
             Text("Brightness & Battery", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextMain)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -997,6 +1110,16 @@ private fun ConfigScreen(st: KeychainState, tools: ToolTelemetry, prefs: Keychai
                     modifier = Modifier.weight(1f)
                 )
             }
+            Text("Idle Screen Off", fontSize = 11.sp, color = TextMuted)
+            Spacer(Modifier.height(5.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "Off", 1 to "1m", 5 to "5m", 15 to "15m", 30 to "30m").forEach { (mins, lbl) ->
+                    SmallPillBtn(lbl, Modifier.weight(1f), active = st.idleOffMin == mins) {
+                        KeychainBleManager.sendCmd("IO,$mins")
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallPillBtn("Eco Mode: ${if (st.ecoMode) "ON" else "OFF"}", Modifier.weight(1f), active = st.ecoMode) {
                     KeychainBleManager.sendCmd("EC,${if (st.ecoMode) 0 else 1}")
@@ -1032,6 +1155,28 @@ private fun ConfigScreen(st: KeychainState, tools: ToolTelemetry, prefs: Keychai
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun HourStepper(label: String, hour: Int, modifier: Modifier = Modifier, onChange: (Int) -> Unit) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color(0x8803060E))
+            .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(label, fontSize = 10.sp, color = TextMuted)
+            Text(String.format("%02d:00", hour), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMain, fontFamily = FontFamily.Monospace)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SmallPillBtn("-") { onChange((hour + 23) % 24) }
+            SmallPillBtn("+") { onChange((hour + 1) % 24) }
+        }
     }
 }
 

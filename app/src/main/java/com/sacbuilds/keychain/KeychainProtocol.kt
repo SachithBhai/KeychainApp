@@ -1,5 +1,6 @@
 package com.sacbuilds.keychain
 
+import java.text.Normalizer
 import java.util.UUID
 
 /**
@@ -27,6 +28,12 @@ object KeychainProtocol {
 
     val LYRIC_ANIMS = listOf("Slide", "Type", "Wave")
 
+    val FALLBACK_FACES = listOf(
+        "Flame", "Angry", "Smile", "Gengar", "Headlights", "Kiss",
+        "Lighteyes", "Sleepy", "Smirkcry", "Sneezing", "Wheel",
+        "Glitch_eye", "Love", "Meteor"
+    )
+
     val FACE_EMOJIS = mapOf(
         "Flame" to "\uD83D\uDD25",
         "Angry" to "\uD83D\uDE20",
@@ -44,34 +51,75 @@ object KeychainProtocol {
         "Meteor" to "\uD83C\uDF20"
     )
 
-    /** Sanitizes UTF-8 punctuation/symbols into crisp OLED-friendly ASCII. */
-    fun toOledAscii(input: String, maxLen: Int = 120): String {
+    private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val OTP_KEYWORD_REGEX = Regex(
+        "\\b(otp|one[-\\s]?time|verification\\s+code|security\\s+code|login\\s+code|passcode|auth\\s+code|2fa|cvv|mpin|upi\\s+pin|secret\\s+code|do\\s+not\\s+share)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val CODE_DIGIT_REGEX = Regex("\\b\\d{4,8}\\b")
+    private val CODE_CONTEXT_REGEX = Regex(
+        "\\b(code|pin|verify|confirm|valid\\s+for|expire|bank|upi|credited|debited|txn|transaction|password)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Detects OTPs, 2FA codes, and sensitive banking notifications so they stay off the OLED. */
+    fun containsSensitiveOtp(title: String, body: String): Boolean {
+        val combined = "$title $body"
+        if (OTP_KEYWORD_REGEX.containsMatchIn(combined)) return true
+        return CODE_DIGIT_REGEX.containsMatchIn(combined) && CODE_CONTEXT_REGEX.containsMatchIn(combined)
+    }
+
+    /** Decomposes accented Latin characters (e.g. Señorita -> Senorita, Déjà -> Deja). */
+    private fun foldLatinAccents(raw: String): String {
+        val folded = Normalizer.normalize(raw, Normalizer.Form.NFD)
+        return DIACRITICS_REGEX.replace(folded, "")
+            .replace("\u00DF", "ss")
+            .replace("\u00F8", "o").replace("\u00D8", "O")
+            .replace("\u00E6", "ae").replace("\u00C6", "AE")
+            .replace("\u0153", "oe").replace("\u0152", "OE")
+            .replace("\u0142", "l").replace("\u0141", "L")
+            .replace("\u0111", "d").replace("\u0110", "D")
+    }
+
+    /**
+     * Sanitizes UTF-8 into crisp OLED-friendly ASCII while preserving accented letters.
+     * If non-Latin script or emojis leave an empty result, returns a readable placeholder.
+     */
+    fun toOledAscii(input: String, maxLen: Int = 120, fallbackOnEmpty: String = ""): String {
+        val normalized = foldLatinAccents(input)
         val sb = StringBuilder()
-        for (ch in input) {
+        for (ch in normalized) {
             if (sb.length >= maxLen) break
             when (ch) {
                 '\u2018', '\u2019' -> sb.append('\'')
                 '\u201C', '\u201D' -> sb.append('"')
                 '\u2013', '\u2014', '\u2022', '\u00B7' -> sb.append('-')
+                '\u2026' -> if (sb.length + 3 <= maxLen) sb.append("...")
                 '\u266A', '\u266B' -> sb.append('~')
                 '\n', '\r', '\t' -> sb.append(' ')
                 '|' -> sb.append('/') // Reserve pipe as protocol delimiter
                 else -> if (ch.code in 32..126) sb.append(ch)
             }
         }
-        return sb.toString().trim()
+        val clean = sb.toString().trim()
+        if (clean.isNotEmpty() || input.isBlank()) return clean
+        if (fallbackOnEmpty.isNotEmpty()) return fallbackOnEmpty
+        val hasNonLatinLetters = input.any { Character.isLetter(it) }
+        return if (hasNonLatinLetters) "[Non-Latin Text]" else "[Emoji]"
     }
 
-    /** Sanitizes multi-line LRC text while keeping newlines intact. */
+    /** Sanitizes multi-line LRC text while folding Latin accents and keeping newlines intact. */
     fun sanitizeLrc(input: String): String {
-        val sb = StringBuilder(input.length)
-        for (ch in input) {
+        val normalized = foldLatinAccents(input)
+        val sb = StringBuilder(normalized.length)
+        for (ch in normalized) {
             when (ch) {
                 '\n' -> sb.append('\n')
                 '\r' -> Unit
                 '\u2018', '\u2019' -> sb.append('\'')
                 '\u201C', '\u201D' -> sb.append('"')
                 '\u2013', '\u2014' -> sb.append('-')
+                '\u2026' -> sb.append("...")
                 '\u266A', '\u266B' -> sb.append('~')
                 else -> if (ch.code in 32..126) sb.append(ch)
             }
@@ -86,8 +134,7 @@ object KeychainProtocol {
             when (ch) {
                 '\\' -> sb.append("\\\\")
                 '"' -> sb.append("\\\"")
-                '\n' -> sb.append(" ")
-                '\r', '\t' -> sb.append(" ")
+                '\n', '\r', '\t' -> sb.append(' ')
                 else -> if (ch.code in 32..126) sb.append(ch)
             }
         }
@@ -130,7 +177,7 @@ object KeychainProtocol {
     }
 }
 
-enum class BleConnStatus { DISCONNECTED, SCANNING, CONNECTING, CONNECTED }
+enum class BleConnStatus { DISCONNECTED, SCANNING, CONNECTING, PAIRING, CONNECTED }
 
 data class ScannedDevice(
     val name: String,
@@ -161,7 +208,11 @@ data class KeychainState(
     val ecoMode: Boolean = false,
     val idleOffMin: Int = 0,
     val city: String = "BLR",
-    val use24: Boolean = false
+    val tzMin: Int = 330,
+    val use24: Boolean = false,
+    val nightFrom: Int = 0,
+    val nightTo: Int = 6,
+    val scrollSpeed: Int = 30
 )
 
 data class TelemetryState(
