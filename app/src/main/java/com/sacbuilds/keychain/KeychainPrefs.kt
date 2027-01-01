@@ -4,17 +4,18 @@ import android.content.Context
 
 object KeychainPrefs {
     private const val PREF_NAME = "keychain_studio_prefs"
-
-    private const val KEY_SAVED_MAC = "saved_mac"
-    private const val KEY_SAVED_NAME = "saved_name"
+    private const val KEY_DEVICE_ADDR = "device_addr"
+    private const val KEY_DEVICE_NAME = "device_name"
     private const val KEY_USER_DISCONNECTED = "user_disconnected"
-    private const val KEY_WEATHER_CITY = "weather_city"
-    private const val KEY_OTP_GUARD = "otp_guard"
-    private const val KEY_QUIET_SCREEN_ON = "quiet_screen_on"
     private const val KEY_ALLOWED_APPS = "allowed_apps"
-    private const val KEY_LYRIC_LANG_MODE = "lyric_lang_mode"
+    private const val KEY_OTP_GUARD = "otp_guard"
+    private const val KEY_QUIET_UNLOCKED = "quiet_unlocked"
+    private const val KEY_WEATHER_CITY = "weather_city"
+    private const val KEY_LYRIC_MODE = "lyric_mode"
+    private const val KEY_CLEAR_STAMP = "clear_before_stamp"
 
-    val KNOWN_APPS: List<Pair<String, String>> = listOf(
+    // Curated presets; SMS is intentionally OFF by default for privacy
+    val PRESET_APPS = listOf(
         "com.whatsapp" to "WhatsApp",
         "com.whatsapp.w4b" to "WhatsApp Business",
         "com.instagram.android" to "Instagram",
@@ -22,70 +23,50 @@ object KeychainPrefs {
         "com.google.android.calendar" to "Google Calendar",
         "com.google.android.apps.tasks" to "Google Tasks",
         "com.google.android.keep" to "Google Keep",
-        "com.discord" to "Discord",
         "org.telegram.messenger" to "Telegram",
+        "com.discord" to "Discord",
         "com.snapchat.android" to "Snapchat",
-        "com.slack" to "Slack",
-        "com.microsoft.teams" to "Microsoft Teams",
-        "com.google.android.deskclock" to "Clock / Alarms",
-        "com.google.android.apps.messaging" to "Messages (SMS)"
+        "com.google.android.deskclock" to "Clock / Alarm",
+        "com.google.android.dialer" to "Phone Calls",
+        "com.google.android.apps.messaging" to "Messages (SMS)",
+        "com.microsoft.teams" to "Microsoft Teams"
     )
 
-    val POPULAR_PACKAGES: Set<String> = KNOWN_APPS.map { it.first }.toSet()
-
-    // SMS is intentionally OFF by default to prevent accidental OTP leaks
-    private val DEFAULT_ALLOWED_APPS: Set<String> = setOf(
+    private val DEFAULT_ALLOWED_APPS = setOf(
         "com.whatsapp",
-        "com.whatsapp.w4b",
         "com.instagram.android",
         "com.google.android.gm",
         "com.google.android.calendar",
         "com.google.android.apps.tasks",
+        "com.google.android.deskclock",
         "com.discord",
-        "org.telegram.messenger",
-        "com.google.android.deskclock"
+        "org.telegram.messenger"
     )
 
-    private fun prefs(ctx: Context) =
-        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    fun saveDevice(ctx: Context, mac: String, name: String) {
+    fun getSavedAddress(ctx: Context): String? = prefs(ctx).getString(KEY_DEVICE_ADDR, null)
+    fun getSavedName(ctx: Context): String = prefs(ctx).getString(KEY_DEVICE_NAME, "Keychain") ?: "Keychain"
+
+    fun saveDevice(ctx: Context, address: String, name: String) {
         prefs(ctx).edit()
-            .putString(KEY_SAVED_MAC, mac)
-            .putString(KEY_SAVED_NAME, name)
+            .putString(KEY_DEVICE_ADDR, address)
+            .putString(KEY_DEVICE_NAME, name)
             .putBoolean(KEY_USER_DISCONNECTED, false)
             .apply()
     }
 
-    fun getSavedMac(ctx: Context): String? = prefs(ctx).getString(KEY_SAVED_MAC, null)
-    fun getSavedName(ctx: Context): String? = prefs(ctx).getString(KEY_SAVED_NAME, null)
-
-    fun clearSavedDevice(ctx: Context) {
+    fun clearDevice(ctx: Context) {
         prefs(ctx).edit()
-            .remove(KEY_SAVED_MAC)
-            .remove(KEY_SAVED_NAME)
-            .putBoolean(KEY_USER_DISCONNECTED, false)
+            .remove(KEY_DEVICE_ADDR)
+            .remove(KEY_DEVICE_NAME)
+            .putBoolean(KEY_USER_DISCONNECTED, true)
             .apply()
     }
 
     fun isUserDisconnected(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_USER_DISCONNECTED, false)
-    fun setUserDisconnected(ctx: Context, v: Boolean) {
-        prefs(ctx).edit().putBoolean(KEY_USER_DISCONNECTED, v).apply()
-    }
-
-    fun getWeatherCity(ctx: Context): String = prefs(ctx).getString(KEY_WEATHER_CITY, "Bengaluru") ?: "Bengaluru"
-    fun setWeatherCity(ctx: Context, city: String) {
-        prefs(ctx).edit().putString(KEY_WEATHER_CITY, city.trim().ifEmpty { "Bengaluru" }).apply()
-    }
-
-    fun isOtpGuardEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_OTP_GUARD, true)
-    fun setOtpGuardEnabled(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean(KEY_OTP_GUARD, enabled).apply()
-    }
-
-    fun isQuietWhenScreenOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_QUIET_SCREEN_ON, false)
-    fun setQuietWhenScreenOn(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean(KEY_QUIET_SCREEN_ON, enabled).apply()
+    fun setUserDisconnected(ctx: Context, value: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_USER_DISCONNECTED, value).apply()
     }
 
     fun getAllowedApps(ctx: Context): Set<String> {
@@ -94,15 +75,33 @@ object KeychainPrefs {
     }
 
     fun setAppAllowed(ctx: Context, pkg: String, allowed: Boolean) {
-        val cur = getAllowedApps(ctx).toMutableSet()
-        if (allowed) cur.add(pkg) else cur.remove(pkg)
-        prefs(ctx).edit().putStringSet(KEY_ALLOWED_APPS, cur).apply()
+        val set = getAllowedApps(ctx).toMutableSet()
+        if (allowed) set.add(pkg) else set.remove(pkg)
+        prefs(ctx).edit().putStringSet(KEY_ALLOWED_APPS, set).apply()
     }
 
-    fun getLyricLangMode(ctx: Context): LyricLangMode =
-        LyricLangMode.fromKey(prefs(ctx).getString(KEY_LYRIC_LANG_MODE, LyricLangMode.TRANSLATE_EN.key))
+    fun isOtpGuardEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_OTP_GUARD, true)
+    fun setOtpGuardEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_OTP_GUARD, enabled).apply()
+    }
 
-    fun setLyricLangMode(ctx: Context, mode: LyricLangMode) {
-        prefs(ctx).edit().putString(KEY_LYRIC_LANG_MODE, mode.key).apply()
+    fun isQuietWhenUnlocked(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_QUIET_UNLOCKED, false)
+    fun setQuietWhenUnlocked(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_QUIET_UNLOCKED, enabled).apply()
+    }
+
+    fun getWeatherCity(ctx: Context): String = prefs(ctx).getString(KEY_WEATHER_CITY, "Bengaluru") ?: "Bengaluru"
+    fun setWeatherCity(ctx: Context, city: String) {
+        prefs(ctx).edit().putString(KEY_WEATHER_CITY, city.trim()).apply()
+    }
+
+    fun getLyricMode(ctx: Context): Int = prefs(ctx).getInt(KEY_LYRIC_MODE, KeychainProtocol.LYRIC_MODE_TRANSLATE_EN)
+    fun setLyricMode(ctx: Context, mode: Int) {
+        prefs(ctx).edit().putInt(KEY_LYRIC_MODE, mode).apply()
+    }
+
+    fun isClearBeforeStamp(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CLEAR_STAMP, true)
+    fun setClearBeforeStamp(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_CLEAR_STAMP, enabled).apply()
     }
 }
