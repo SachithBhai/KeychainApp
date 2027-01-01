@@ -145,31 +145,32 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 // =============================================================================
-//  Apple Liquid Glass Design Tokens (Strict 3-Accent Palette)
+//  Nothing OS × Liquid Glass Design Tokens
 // =============================================================================
-private val BgDeep = Color(0xFF05070D)
-private val GlassSurface = Color(0x18FFFFFF)
-private val GlassSurfaceElevated = Color(0x24FFFFFF)
-private val GlassDockBg = Color(0xCC111624)
-private val GlassBorderTop = Color(0x40FFFFFF)
-private val GlassBorderBottom = Color(0x10FFFFFF)
-private val TextPrimary = Color(0xFFF5F7FA)
-private val TextSecondary = Color(0xFFB3BDD0)
-private val TextMuted = Color(0xFF8390A8)
+private val BgDeep = Color(0xFF000000)
+private val GlassSurface = Color(0x11FFFFFF)
+private val GlassSurfaceElevated = Color(0x1BFFFFFF)
+private val GlassDockBg = Color(0xE00A0B0E)
+private val GlassBorderTop = Color(0x3BFFFFFF)
+private val GlassBorderBottom = Color(0x12FFFFFF)
+private val TextPrimary = Color(0xFFFAFAFA)
+private val TextSecondary = Color(0xFFB4B6BC)
+private val TextMuted = Color(0xFF7B7E85)
 
-// Strict 3-accent discipline: Blue (actions), Green (connected only), Red (destructive)
-private val AccentBlue = Color(0xFF0A84FF)
+// Nothing OS Signature Palette: Pure White (primary/active), Nothing Red (accent/controls), Green (connected only)
+private val NothingWhite = Color(0xFFFFFFFF)
+private val NothingRed = Color(0xFFD71921)
 private val AccentGreen = Color(0xFF30D158)
-private val AccentRed = Color(0xFFFF453A)
 
 private val KeychainColors = darkColorScheme(
-    primary = AccentBlue,
+    primary = NothingWhite,
+    secondary = NothingRed,
     background = BgDeep,
-    surface = Color(0xFF101522),
-    onPrimary = Color.White,
+    surface = Color(0xFF0C0D10),
+    onPrimary = Color.Black,
     onBackground = TextPrimary,
     onSurface = TextPrimary,
-    error = AccentRed
+    error = NothingRed
 )
 
 private data class AppEntry(val pkg: String, val label: String)
@@ -292,55 +293,114 @@ class MainActivity : ComponentActivity() {
 }
 
 // =============================================================================
-//  Apple Liquid Glass UI Primitives
+//  Nothing OS × Liquid Glass UI Primitives
 // =============================================================================
 @Composable
 private fun LiquidGlassBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(modifier = modifier.fillMaxSize().background(BgDeep)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Soft monochrome glyph-light blooms + whisper of Nothing Red behind frosted glass
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x360A84FF), Color.Transparent),
-                    center = Offset(size.width * 0.14f, size.height * 0.08f),
-                    radius = size.width * 0.78f
-                ),
-                center = Offset(size.width * 0.14f, size.height * 0.08f),
-                radius = size.width * 0.78f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x285E5CE6), Color.Transparent),
-                    center = Offset(size.width * 0.90f, size.height * 0.30f),
+                    colors = listOf(Color(0x1DFFFFFF), Color.Transparent),
+                    center = Offset(size.width * 0.14f, size.height * 0.06f),
                     radius = size.width * 0.72f
                 ),
-                center = Offset(size.width * 0.90f, size.height * 0.30f),
+                center = Offset(size.width * 0.14f, size.height * 0.06f),
                 radius = size.width * 0.72f
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x1C38BDF8), Color.Transparent),
-                    center = Offset(size.width * 0.25f, size.height * 0.92f),
-                    radius = size.width * 0.70f
+                    colors = listOf(Color(0x1CD71921), Color.Transparent),
+                    center = Offset(size.width * 0.92f, size.height * 0.24f),
+                    radius = size.width * 0.64f
                 ),
-                center = Offset(size.width * 0.25f, size.height * 0.92f),
-                radius = size.width * 0.70f
+                center = Offset(size.width * 0.92f, size.height * 0.24f),
+                radius = size.width * 0.64f
             )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x14FFFFFF), Color.Transparent),
+                    center = Offset(size.width * 0.20f, size.height * 0.92f),
+                    radius = size.width * 0.66f
+                ),
+                center = Offset(size.width * 0.20f, size.height * 0.92f),
+                radius = size.width * 0.66f
+            )
+
+            // Signature Nothing OS dot-matrix background grid
+            val step = 18.dp.toPx()
+            val dotRadius = 0.85.dp.toPx()
+            val dotColor = Color(0x17FFFFFF)
+            var y = step / 2f
+            while (y < size.height) {
+                var x = step / 2f
+                while (x < size.width) {
+                    drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
+                    x += step
+                }
+                y += step
+            }
         }
         content()
     }
 }
 
 @Composable
+private fun NothingSectionHeader(
+    title: String,
+    trailing: String? = null,
+    trailingColor: Color = TextMuted,
+    showRedDot: Boolean = true
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showRedDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(NothingRed)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = title.uppercase(Locale.US),
+                color = TextPrimary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp
+            )
+        }
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing.uppercase(Locale.US),
+                color = trailingColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.9.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 26.dp,
     padding: Dp = 16.dp,
     accentBorder: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val borderBrush = if (accentBorder != null) {
-        Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.65f), accentBorder.copy(alpha = 0.18f)))
+        Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.72f), accentBorder.copy(alpha = 0.18f)))
     } else {
         Brush.verticalGradient(listOf(GlassBorderTop, GlassBorderBottom))
     }
@@ -365,40 +425,34 @@ private fun GlassSegmentedControl(
     enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(Color(0x45000000))
-            .border(1.dp, Color(0x22FFFFFF), shape)
+            .background(Color(0x78000000))
+            .border(1.dp, Color(0x28FFFFFF), shape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         options.forEachIndexed { idx, label ->
             val selected = idx == selectedIndex
-            val pillShape = RoundedCornerShape(13.dp)
+            val pillShape = RoundedCornerShape(999.dp)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 42.dp)
                     .clip(pillShape)
-                    .background(
-                        if (selected) Brush.verticalGradient(listOf(Color(0xFF2C8EFF), AccentBlue))
-                        else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
-                    )
-                    .then(
-                        if (selected) Modifier.border(1.dp, Color(0x55FFFFFF), pillShape) else Modifier
-                    )
+                    .background(if (selected) NothingWhite else Color.Transparent)
                     .clickable(enabled = enabled) { onSelect(idx) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
-                    color = if (selected) Color.White else TextSecondary,
+                    color = if (selected) Color.Black else TextSecondary,
                     fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -434,11 +488,11 @@ private fun GlassSwitchRow(
             enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = AccentBlue,
-                uncheckedThumbColor = Color(0xFFD1D5DB),
-                uncheckedTrackColor = Color(0x33FFFFFF),
-                uncheckedBorderColor = Color(0x40FFFFFF)
+                checkedThumbColor = NothingWhite,
+                checkedTrackColor = NothingRed,
+                uncheckedThumbColor = Color(0xFFA8ABB2),
+                uncheckedTrackColor = Color(0x26FFFFFF),
+                uncheckedBorderColor = Color(0x42FFFFFF)
             )
         )
     }
@@ -454,38 +508,39 @@ private fun GlassActionButton(
     primary: Boolean = false,
     icon: ImageVector? = null
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(999.dp)
     if (primary || destructive) {
-        val bg = if (destructive) AccentRed else AccentBlue
+        val bg = if (destructive) NothingRed else NothingWhite
+        val fg = if (destructive) Color.White else Color.Black
         Button(
             onClick = onClick,
             enabled = enabled,
             shape = shape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = bg,
-                contentColor = Color.White,
-                disabledContainerColor = bg.copy(alpha = 0.28f),
-                disabledContentColor = Color.White.copy(alpha = 0.48f)
+                contentColor = fg,
+                disabledContainerColor = bg.copy(alpha = 0.24f),
+                disabledContentColor = fg.copy(alpha = 0.45f)
             ),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             modifier = modifier.heightIn(min = 48.dp)
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
             }
-            Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     } else {
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
             shape = shape,
-            border = BorderStroke(1.dp, if (enabled) Color(0x33FFFFFF) else Color(0x16FFFFFF)),
+            border = BorderStroke(1.dp, if (enabled) Color(0x34FFFFFF) else Color(0x16FFFFFF)),
             colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color(0x18FFFFFF),
+                containerColor = Color(0x14FFFFFF),
                 contentColor = TextPrimary,
-                disabledContainerColor = Color(0x0BFFFFFF),
+                disabledContainerColor = Color(0x08FFFFFF),
                 disabledContentColor = TextMuted
             ),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -501,7 +556,7 @@ private fun GlassActionButton(
 }
 
 // =============================================================================
-//  Root App Shell + Floating Frosted Glass Dock
+//  Root App Shell + Floating Nothing Frosted Glass Dock
 // =============================================================================
 @Composable
 private fun KeychainStudioApp(onRequestPermissions: () -> Unit) {
@@ -575,7 +630,7 @@ private fun KeychainStudioApp(onRequestPermissions: () -> Unit) {
                 }
             }
 
-            // Floating Apple-style Frosted Glass Bottom Dock
+            // Floating Nothing OS Smoked-Glass Bottom Dock
             FloatingGlassDock(
                 selectedTab = selectedTab,
                 onSelect = { selectedTab = it },
@@ -613,10 +668,10 @@ private fun TopBrandBar(
     val isConnected = connState == ConnectionState.CONNECTED
     val pillLabel = when (connState) {
         ConnectionState.CONNECTED -> kState.deviceName.take(14)
-        ConnectionState.PAIRING -> "Enter PIN"
-        ConnectionState.CONNECTING -> "Connecting..."
-        ConnectionState.SCANNING -> "Scanning..."
-        ConnectionState.DISCONNECTED -> "Connect"
+        ConnectionState.PAIRING -> "ENTER PIN"
+        ConnectionState.CONNECTING -> "LINKING"
+        ConnectionState.SCANNING -> "SCANNING"
+        ConnectionState.DISCONNECTED -> "CONNECT"
     }
 
     Row(
@@ -634,25 +689,38 @@ private fun TopBrandBar(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, GlassBorderTop, RoundedCornerShape(12.dp))
+                        .clip(CircleShape)
+                        .border(1.dp, GlassBorderTop, CircleShape)
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Brush.linearGradient(listOf(AccentBlue, Color(0xFF5E5CE6))))
-                        .border(1.dp, GlassBorderTop, RoundedCornerShape(12.dp)),
+                        .clip(CircleShape)
+                        .background(Color(0x1EFFFFFF))
+                        .border(1.dp, GlassBorderTop, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = NothingWhite, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.width(12.dp))
             Column {
-                Text("Keychain Studio", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("sac.builds", color = TextMuted, fontSize = 12.sp)
+                Text(
+                    text = "KEYCHAIN STUDIO",
+                    color = TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp
+                )
+                Text(
+                    text = "SAC.BUILDS // BLE",
+                    color = TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.0.sp
+                )
             }
         }
 
@@ -661,7 +729,7 @@ private fun TopBrandBar(
             modifier = Modifier
                 .heightIn(min = 42.dp)
                 .clip(pillShape)
-                .background(if (isConnected) AccentGreen.copy(alpha = 0.16f) else Color(0x22FFFFFF))
+                .background(if (isConnected) AccentGreen.copy(alpha = 0.14f) else Color(0x1AFFFFFF))
                 .border(
                     1.dp,
                     if (isConnected) AccentGreen.copy(alpha = 0.65f) else GlassBorderTop,
@@ -673,16 +741,18 @@ private fun TopBrandBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (isConnected) AccentGreen else AccentBlue)
+                    .background(if (isConnected) AccentGreen else NothingRed)
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = pillLabel,
+                text = pillLabel.uppercase(Locale.US),
                 color = if (isConnected) AccentGreen else TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
                 maxLines = 1
             )
         }
@@ -702,26 +772,25 @@ private fun FloatingGlassDock(
         "Alerts" to Icons.Rounded.Notifications,
         "Config" to Icons.Rounded.Tune
     )
-    val dockShape = RoundedCornerShape(28.dp)
+    val dockShape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(dockShape)
             .background(GlassDockBg)
-            .border(1.dp, Brush.verticalGradient(listOf(Color(0x45FFFFFF), Color(0x14FFFFFF))), dockShape)
+            .border(1.dp, Brush.verticalGradient(listOf(Color(0x45FFFFFF), Color(0x16FFFFFF))), dockShape)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEachIndexed { idx, (label, icon) ->
             val selected = idx == selectedTab
-            val itemShape = RoundedCornerShape(22.dp)
+            val itemShape = RoundedCornerShape(999.dp)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(itemShape)
-                    .background(if (selected) AccentBlue.copy(alpha = 0.24f) else Color.Transparent)
-                    .then(if (selected) Modifier.border(1.dp, AccentBlue.copy(alpha = 0.45f), itemShape) else Modifier)
+                    .background(if (selected) NothingWhite else Color.Transparent)
                     .clickable { onSelect(idx) }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -729,15 +798,15 @@ private fun FloatingGlassDock(
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (selected) Color.White else TextMuted,
-                    modifier = Modifier.size(22.dp)
+                    tint = if (selected) Color.Black else TextMuted,
+                    modifier = Modifier.size(21.dp)
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
-                    color = if (selected) Color.White else TextMuted,
+                    color = if (selected) Color.Black else TextMuted,
                     fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1
                 )
             }
@@ -768,7 +837,7 @@ private fun HomeTab(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(bottom = 110.dp),
+            .padding(bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Live Dual-OLED Hardware Preview
@@ -776,7 +845,7 @@ private fun HomeTab(
 
         // 2. Disconnected Banner
         if (!isConnected) {
-            GlassCard(accentBorder = AccentBlue) {
+            GlassCard(accentBorder = NothingRed) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -784,20 +853,22 @@ private fun HomeTab(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
-                            text = if (connState == ConnectionState.PAIRING) "Enter PIN on Phone" else "Connect your keychain",
+                            text = if (connState == ConnectionState.PAIRING) "ENTER PIN ON PHONE" else "KEYCHAIN OFFLINE",
                             color = TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
                         )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = bleError ?: "Turn on your keychain nearby to control faces, live lyrics and alerts.",
-                            color = if (bleError != null) AccentRed else TextSecondary,
+                            text = bleError ?: "Power on your keychain nearby to sync faces, live lyrics and alerts.",
+                            color = if (bleError != null) NothingRed else TextSecondary,
                             fontSize = 13.sp
                         )
                     }
                     GlassActionButton(
-                        text = if (connState == ConnectionState.CONNECTING) "Connecting" else "Connect",
+                        text = if (connState == ConnectionState.CONNECTING) "Linking" else "Connect",
                         primary = true,
                         onClick = {
                             if (!blePermOk) onRequestPermissions() else onOpenPair()
@@ -810,8 +881,8 @@ private fun HomeTab(
         // 3. One-Time Setup Checklist (auto-hides on ON_RESUME once complete)
         if (!blePermOk || !notifAccessOk || !batteryOk) {
             GlassCard {
-                Text("Quick setup", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
+                NothingSectionHeader(title = "Quick setup")
+                Spacer(Modifier.height(6.dp))
                 Text(
                     "Allow these once so live Spotify/YT Music lyrics and alerts keep running in your pocket.",
                     color = TextSecondary,
@@ -855,35 +926,23 @@ private fun HomeTab(
 
         // 4. Now Playing & Live Lyrics Card
         GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Now playing", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Text(
-                    text = when {
-                        !kState.musicPlaying -> "Idle"
-                        kState.musicPaused -> "Paused"
-                        kState.hasSynced -> "Synced"
-                        kState.hasLyrics -> "Lyrics"
-                        else -> "Playing"
-                    },
-                    color = if (kState.musicPlaying && !kState.musicPaused) AccentBlue else TextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            NothingSectionHeader(
+                title = "Now playing",
+                trailing = when {
+                    !kState.musicPlaying -> "Idle"
+                    kState.musicPaused -> "Paused"
+                    kState.hasSynced -> "Synced"
+                    kState.hasLyrics -> "Lyrics"
+                    else -> "Playing"
+                },
+                trailingColor = if (kState.musicPlaying && !kState.musicPaused) NothingRed else TextMuted
+            )
 
             Spacer(Modifier.height(10.dp))
             Text(
                 text = kState.trackTitle,
                 color = TextPrimary,
-                fontSize = 17.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -897,20 +956,19 @@ private fun HomeTab(
             )
 
             Spacer(Modifier.height(12.dp))
-            // Monospace strictly reserved for lyrics readout
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 66.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0x8803060D))
-                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                    .heightIn(min = 68.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0x99000000))
+                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = kState.liveLyric,
-                    color = Color(0xFFE0F2FE),
+                    color = NothingWhite,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -939,7 +997,7 @@ private fun HomeTab(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Lyrics early / late", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(secStr, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(secStr, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -976,8 +1034,8 @@ private fun HomeTab(
 
         // 5. Quick Actions Card
         GlassCard {
-            Text("Quick actions", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
+            NothingSectionHeader(title = "Quick actions")
+            Spacer(Modifier.height(12.dp))
             GlassActionButton(
                 text = "Sync time & weather",
                 primary = true,
@@ -989,8 +1047,14 @@ private fun HomeTab(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(10.dp))
-            Text("Peek on right OLED (5s)", color = TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "PEEK ON RIGHT OLED (5S)",
+                color = TextMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                letterSpacing = 1.0.sp
+            )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 GlassActionButton(
@@ -1030,7 +1094,7 @@ private fun HomeTab(
 }
 
 // =============================================================================
-//  LIVE DUAL-OLED HARDWARE PREVIEW (Glossy Lenses + Real Animated Face Art)
+//  LIVE DUAL-OLED HARDWARE PREVIEW (Nothing Transparent Hardware Module)
 // =============================================================================
 @Composable
 private fun DualOledPreviewCard(kState: KeychainState, isConnected: Boolean) {
@@ -1055,23 +1119,15 @@ private fun DualOledPreviewCard(kState: KeychainState, isConnected: Boolean) {
     val faceNameR = kState.faces.getOrElse(kState.faceR) { faceNameL }
 
     GlassCard(padding = 14.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("Live keychain display", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                text = if (isConnected) "Live" else "Preview",
-                color = if (isConnected) AccentGreen else TextMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        NothingSectionHeader(
+            title = "Dual OLED // Live",
+            trailing = if (isConnected) "Online" else "Preview",
+            trailingColor = if (isConnected) AccentGreen else TextMuted
+        )
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             SingleOledPanel(
-                label = "Left \u2022 ${KeychainProtocol.screenModeLabel(kState.modeL)}",
+                label = "L // ${KeychainProtocol.screenModeLabel(kState.modeL)}",
                 mode = kState.modeL,
                 faceName = faceNameL,
                 mirrorFace = false,
@@ -1082,7 +1138,7 @@ private fun DualOledPreviewCard(kState: KeychainState, isConnected: Boolean) {
                 modifier = Modifier.weight(1f)
             )
             SingleOledPanel(
-                label = "Right \u2022 ${KeychainProtocol.screenModeLabel(kState.modeR)}",
+                label = "R // ${KeychainProtocol.screenModeLabel(kState.modeR)}",
                 mode = kState.modeR,
                 faceName = faceNameR,
                 mirrorFace = kState.mirrorRight,
@@ -1114,7 +1170,7 @@ private fun SingleOledPanel(
         mode == 0 -> 1
         else -> mode
     }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
 
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
@@ -1122,8 +1178,8 @@ private fun SingleOledPanel(
                 .fillMaxWidth()
                 .aspectRatio(2f)
                 .clip(shape)
-                .background(Color(0xFF030508))
-                .border(1.dp, Brush.verticalGradient(listOf(Color(0x48FFFFFF), Color(0x16FFFFFF))), shape),
+                .background(Color.Black)
+                .border(1.dp, Brush.verticalGradient(listOf(Color(0x4DFFFFFF), Color(0x1AFFFFFF))), shape),
             contentAlignment = Alignment.Center
         ) {
             when (effectiveMode) {
@@ -1144,7 +1200,8 @@ private fun SingleOledPanel(
                     ) {
                         Text(
                             text = kState.trackTitle,
-                            color = Color(0xFF94A3B8),
+                            color = TextMuted,
+                            fontFamily = FontFamily.Monospace,
                             fontSize = 9.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1165,16 +1222,16 @@ private fun SingleOledPanel(
                 3 -> {
                     val fmt = if (kState.use24) "HH:mm" else "h:mm a"
                     val timeStr = SimpleDateFormat(fmt, Locale.US).format(Date(nowMs))
-                    Text(timeStr, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(timeStr, color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 }
                 4 -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(kState.city.uppercase(Locale.US), color = Color(0xFF94A3B8), fontSize = 10.sp)
-                        Text("${kState.tempC.roundToInt()}\u00B0C", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(kState.city.uppercase(Locale.US), color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                        Text("${kState.tempC.roundToInt()}\u00B0C", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 5 -> {
-                    Text("BLE PAIR", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("BLE PAIR", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 6 -> {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1197,21 +1254,29 @@ private fun SingleOledPanel(
                     }
                 }
                 7 -> {
-                    Text("OFF", color = Color(0xFF475569), fontSize = 11.sp)
+                    Text("OFF", color = Color(0xFF4A4D55), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
             }
 
-            // Subtle smoked-glass lens reflection across top third
+            // Subtle smoked-glass reflection across top edge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp)
+                    .height(20.dp)
                     .align(Alignment.TopCenter)
-                    .background(Brush.verticalGradient(listOf(Color(0x1CFFFFFF), Color.Transparent)))
+                    .background(Brush.verticalGradient(listOf(Color(0x1BFFFFFF), Color.Transparent)))
             )
         }
-        Spacer(Modifier.height(5.dp))
-        Text(label, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = label.uppercase(Locale.US),
+            color = TextMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            letterSpacing = 0.8.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1228,8 +1293,8 @@ private fun FaceOledArtwork(
 ) {
     val ctx = LocalContext.current
     val sprite = remember(faceName) { FaceBitmapCache.load(ctx, faceName) }
-    val bg = if (inverted) Color.White else Color(0xFF030508)
-    val fg = if (inverted) Color.Black else Color(0xFFF8FAFC)
+    val bg = if (inverted) Color.White else Color.Black
+    val fg = if (inverted) Color.Black else Color.White
 
     if (sprite != null) {
         val frameIdx = if (sprite.frameCount > 1) (animTick % sprite.frameCount) else 0
@@ -1267,7 +1332,7 @@ private fun FaceOledArtwork(
         return
     }
 
-    // Procedural animated Meteor Shower (or sleek OLED eye fallback if headers weren't bundled)
+    // Procedural animated Meteor Shower (or crisp OLED eye fallback if headers weren't bundled)
     val glow = fg.copy(alpha = 0.25f)
     Canvas(
         modifier = modifier.graphicsLayer {
@@ -1339,8 +1404,8 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
             .padding(horizontal = 16.dp)
     ) {
         GlassCard(padding = 14.dp) {
-            Text("Apply animation to", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(8.dp))
+            NothingSectionHeader(title = "Eye animations", trailing = "${kState.faces.size} packs")
+            Spacer(Modifier.height(10.dp))
             GlassSegmentedControl(
                 options = listOf("Both", "Left", "Right"),
                 selectedIndex = targetIdx,
@@ -1383,26 +1448,22 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                 }
                 val badge = when {
                     idx == kState.faceL && idx == kState.faceR -> "L+R"
-                    idx == kState.faceL -> "Left"
-                    idx == kState.faceR -> "Right"
+                    idx == kState.faceL -> "L"
+                    idx == kState.faceR -> "R"
                     else -> ""
                 }
-                val cardShape = RoundedCornerShape(20.dp)
+                val cardShape = RoundedCornerShape(22.dp)
                 Column(
                     modifier = Modifier
                         .alpha(if (isConnected) 1f else 0.55f)
                         .clip(cardShape)
-                        .background(
-                            if (isSelected) AccentBlue.copy(alpha = 0.22f)
-                            else GlassSurface
-                        )
+                        .background(if (isSelected) Color(0x22FFFFFF) else GlassSurface)
                         .border(
                             width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) AccentBlue else Color(0x28FFFFFF),
+                            color = if (isSelected) NothingWhite else Color(0x26FFFFFF),
                             shape = cardShape
                         )
                         .clickable(enabled = isConnected) {
-                            // Explicitly picking a face disables shuffle so your pick stays active
                             KeychainBleManager.sendCommand("H,0")
                             when (targetIdx) {
                                 1 -> KeychainBleManager.sendCommand("FL,$idx")
@@ -1416,9 +1477,9 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(2f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF030508))
-                            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color.Black)
+                            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(13.dp))
                     ) {
                         FaceOledArtwork(
                             faceName = name,
@@ -1431,7 +1492,7 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                                 .fillMaxWidth()
                                 .height(18.dp)
                                 .align(Alignment.TopCenter)
-                                .background(Brush.verticalGradient(listOf(Color(0x1EFFFFFF), Color.Transparent)))
+                                .background(Brush.verticalGradient(listOf(Color(0x1DFFFFFF), Color.Transparent)))
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1441,21 +1502,33 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = name.replace("_", " "),
+                            text = name.replace("_", " ").uppercase(Locale.US),
                             color = TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (badge.isNotEmpty()) {
-                            Text(
-                                text = badge,
-                                color = AccentBlue,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(NothingRed)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = badge,
+                                    color = NothingRed,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -1489,24 +1562,17 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Live pixel canvas", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("128 \u00D7 64 OLED", color = TextMuted, fontSize = 12.sp)
-            }
+            NothingSectionHeader(title = "Pixel canvas", trailing = "128 \u00D7 64")
             Spacer(Modifier.height(10.dp))
 
-            val padShape = RoundedCornerShape(16.dp)
+            val padShape = RoundedCornerShape(18.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(2f)
                     .clip(padShape)
                     .background(Color.Black)
-                    .border(1.5.dp, AccentBlue.copy(alpha = 0.55f), padShape)
+                    .border(1.5.dp, Color(0x4DFFFFFF), padShape)
                     .pointerInput(toolIdx, penSize, isConnected) {
                         detectTapGestures { offset ->
                             val x = ((offset.x / size.width) * 128f).toInt().coerceIn(0, 127)
@@ -1536,7 +1602,6 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                             },
                             onDragEnd = {
                                 prevPt = null
-                                // Final lossless frame sync on finger lift eliminates any fast-drag gaps
                                 if (isConnected) KeychainBleManager.pushFullCanvasFrame()
                             },
                             onDragCancel = {
@@ -1601,10 +1666,14 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                     onValueChange = { penSize = it },
                     valueRange = 1f..7f,
                     steps = 5,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentBlue),
+                    colors = SliderDefaults.colors(
+                        thumbColor = NothingWhite,
+                        activeTrackColor = NothingRed,
+                        inactiveTrackColor = Color(0x28FFFFFF)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
-                Text("${penSize.roundToInt()} px", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${penSize.roundToInt()} PX", color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
 
             Spacer(Modifier.height(6.dp))
@@ -1634,19 +1703,20 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
 
         // Text Stamp Card
         GlassCard {
-            Text("Stamp text onto OLED", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
+            NothingSectionHeader(title = "Stamp text")
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = stampText,
                 onValueChange = { stampText = it.take(28) },
                 placeholder = { Text("Type a short note or name...", color = TextMuted, fontSize = 14.sp) },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentBlue,
-                    unfocusedBorderColor = Color(0x33FFFFFF),
+                    focusedBorderColor = NothingWhite,
+                    unfocusedBorderColor = Color(0x30FFFFFF),
                     focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
+                    unfocusedTextColor = TextPrimary,
+                    cursorColor = NothingRed
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1712,7 +1782,6 @@ private fun stampTextOntoCanvas(text: String, clearFirst: Boolean) {
         }
     }
     bmp.recycle()
-    // Trigger recomposition
     KeychainBleManager.drawDotLocal(0, 0, 0, erase = !KeychainBleManager.canvasPixels[0])
 }
 
@@ -1737,7 +1806,6 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
         val list = if (q.isEmpty()) allApps else allApps.filter {
             it.label.lowercase(Locale.US).contains(q) || it.pkg.lowercase(Locale.US).contains(q)
         }
-        // Keep enabled apps pinned near the top for easy review
         list.sortedWith(compareByDescending<AppEntry> { it.pkg in allowedApps }.thenBy { it.label.lowercase(Locale.US) })
     }
 
@@ -1747,12 +1815,8 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
             .padding(horizontal = 16.dp)
     ) {
         GlassCard(padding = 14.dp) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Shield, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Privacy & alerts", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(6.dp))
+            NothingSectionHeader(title = "Privacy & alerts", trailing = "${allowedApps.size} active")
+            Spacer(Modifier.height(8.dp))
             GlassSwitchRow(
                 title = "Block OTPs & banking alerts",
                 subtitle = "Hides verification codes, UPI PINs and bank alerts from OLED",
@@ -1798,7 +1862,7 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
 
         if (!notifAccessOk) {
             Spacer(Modifier.height(10.dp))
-            GlassCard(accentBorder = AccentBlue, padding = 12.dp) {
+            GlassCard(accentBorder = NothingRed, padding = 12.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Notification access is off", color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     GlassActionButton(
@@ -1827,14 +1891,15 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
                 }
             } else null,
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(999.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AccentBlue,
-                unfocusedBorderColor = Color(0x33FFFFFF),
+                focusedBorderColor = NothingWhite,
+                unfocusedBorderColor = Color(0x30FFFFFF),
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary,
                 focusedContainerColor = GlassSurface,
-                unfocusedContainerColor = GlassSurface
+                unfocusedContainerColor = GlassSurface,
+                cursorColor = NothingRed
             ),
             modifier = Modifier.fillMaxWidth()
         )
@@ -1847,13 +1912,13 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
         ) {
             items(filtered, key = { it.pkg }) { app ->
                 val checked = app.pkg in allowedApps
-                val rowShape = RoundedCornerShape(16.dp)
+                val rowShape = RoundedCornerShape(20.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(rowShape)
-                        .background(if (checked) AccentBlue.copy(alpha = 0.14f) else GlassSurface)
-                        .border(1.dp, if (checked) AccentBlue.copy(alpha = 0.45f) else Color(0x1EFFFFFF), rowShape)
+                        .background(if (checked) Color(0x1DFFFFFF) else GlassSurface)
+                        .border(1.dp, if (checked) Color(0x45FFFFFF) else Color(0x1CFFFFFF), rowShape)
                         .clickable {
                             val next = !checked
                             KeychainPrefs.setAppAllowed(ctx, app.pkg, next)
@@ -1874,10 +1939,11 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
                             allowedApps = KeychainPrefs.getAllowedApps(ctx)
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = AccentBlue,
-                            uncheckedThumbColor = Color(0xFFD1D5DB),
-                            uncheckedTrackColor = Color(0x33FFFFFF)
+                            checkedThumbColor = NothingWhite,
+                            checkedTrackColor = NothingRed,
+                            uncheckedThumbColor = Color(0xFFA8ABB2),
+                            uncheckedTrackColor = Color(0x26FFFFFF),
+                            uncheckedBorderColor = Color(0x42FFFFFF)
                         )
                     )
                 }
@@ -1931,9 +1997,11 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Dual OLED display", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Box(modifier = Modifier.weight(1f)) {
+                    NothingSectionHeader(title = "Dual OLED display")
+                }
                 GlassActionButton(
-                    text = "Swap L & R",
+                    text = "Swap",
                     enabled = isConnected,
                     icon = Icons.Rounded.SwapHoriz,
                     onClick = { KeychainBleManager.sendCommand("SWP") }
@@ -1970,10 +2038,14 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     },
                     valueRange = 1f..255f,
                     enabled = isConnected,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentBlue),
+                    colors = SliderDefaults.colors(
+                        thumbColor = NothingWhite,
+                        activeTrackColor = NothingRed,
+                        inactiveTrackColor = Color(0x28FFFFFF)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
-                Text("${(briDraft / 2.55f).roundToInt()}%", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${(briDraft / 2.55f).roundToInt()}%", color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
 
             GlassSwitchRow(
@@ -1993,7 +2065,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
 
         // 2. Clock, Weather & Night Dim
         GlassCard {
-            Text("Clock, weather & night dim", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            NothingSectionHeader(title = "Clock & weather")
             Spacer(Modifier.height(8.dp))
             GlassSwitchRow(
                 title = "24-hour clock",
@@ -2037,10 +2109,14 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     },
                     valueRange = 10f..60f,
                     enabled = isConnected,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentBlue),
+                    colors = SliderDefaults.colors(
+                        thumbColor = NothingWhite,
+                        activeTrackColor = NothingRed,
+                        inactiveTrackColor = Color(0x28FFFFFF)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
-                Text("${scrollDraft.roundToInt()}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${scrollDraft.roundToInt()}", color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -2051,12 +2127,13 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     value = cityText,
                     onValueChange = { cityText = it.take(24) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentBlue,
-                        unfocusedBorderColor = Color(0x33FFFFFF),
+                        focusedBorderColor = NothingWhite,
+                        unfocusedBorderColor = Color(0x30FFFFFF),
                         focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = NothingRed
                     ),
                     modifier = Modifier.weight(1f)
                 )
@@ -2074,13 +2151,9 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
             }
         }
 
-        // 3. Tools: Timer & Stopwatch (Smart visibility — only shows Pause/Resume when active)
+        // 3. Tools: Timer & Stopwatch
         GlassCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Timer, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Tools", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            }
+            NothingSectionHeader(title = "Tools")
             Spacer(Modifier.height(10.dp))
 
             val tmSec = ((kState.tmLeftMs + 999L) / 1000L).coerceAtLeast(0L)
@@ -2094,8 +2167,9 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
             ) {
                 Text("Countdown timer", color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    text = if (kState.tmAlarm) "Time's up!" else tmFormatted,
-                    color = if (kState.tmAlarm) AccentRed else TextPrimary,
+                    text = if (kState.tmAlarm) "DONE" else tmFormatted,
+                    color = if (kState.tmAlarm) NothingRed else TextPrimary,
+                    fontFamily = FontFamily.Monospace,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -2146,7 +2220,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Stopwatch", color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(swStr, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(swStr, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -2169,8 +2243,8 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
 
         // 4. Power & Background Reliability
         GlassCard {
-            Text("Power & battery", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
+            NothingSectionHeader(title = "Power & battery")
+            Spacer(Modifier.height(8.dp))
             GlassSwitchRow(
                 title = "Eco mode",
                 subtitle = "Caps OLED brightness and frame rate for longer battery life",
@@ -2189,14 +2263,19 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     },
                     valueRange = 0f..60f,
                     enabled = isConnected,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = AccentBlue),
+                    colors = SliderDefaults.colors(
+                        thumbColor = NothingWhite,
+                        activeTrackColor = NothingRed,
+                        inactiveTrackColor = Color(0x28FFFFFF)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = if (idleDraft.roundToInt() == 0) "Never" else "${idleDraft.roundToInt()}m",
+                    text = if (idleDraft.roundToInt() == 0) "NEVER" else "${idleDraft.roundToInt()}M",
                     color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
             if (!batteryOk) {
@@ -2227,7 +2306,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Advanced", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                NothingSectionHeader(title = "Advanced", showRedDot = false)
                 Icon(
                     imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = null,
@@ -2236,9 +2315,9 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
             }
             AnimatedVisibility(visible = showAdvanced) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
-                    Text("Latest event: $logLine", color = TextMuted, fontSize = 13.sp)
+                    Text("Latest event: $logLine", color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
-                    Text("App version 1.4.1", color = TextMuted, fontSize = 12.sp)
+                    Text("APP VERSION 1.4.2 // NOTHING GLASS", color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
             }
         }
@@ -2247,14 +2326,14 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
     if (confirmSleep) {
         AlertDialog(
             onDismissRequest = { confirmSleep = false },
-            containerColor = Color(0xFF141A2B),
-            title = { Text("Put keychain to sleep?", color = TextPrimary) },
+            containerColor = Color(0xFF0E0F12),
+            title = { Text("Put keychain to sleep?", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Both OLEDs and Bluetooth will turn off until you press button D2 on the keychain.", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmSleep = false
                     KeychainBleManager.sendCommand("ZZ")
-                }) { Text("Sleep", color = AccentRed, fontWeight = FontWeight.Bold) }
+                }) { Text("SLEEP", color = NothingRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmSleep = false }) { Text("Cancel", color = TextSecondary) }
@@ -2275,23 +2354,23 @@ private fun ModeChipRow(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 rowModes.forEach { (id, lbl) ->
                     val active = id == selected
-                    val shape = RoundedCornerShape(12.dp)
+                    val shape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 40.dp)
                             .alpha(if (enabled) 1f else 0.45f)
                             .clip(shape)
-                            .background(if (active) AccentBlue else Color(0x18FFFFFF))
-                            .border(1.dp, if (active) Color(0x55FFFFFF) else Color(0x22FFFFFF), shape)
+                            .background(if (active) NothingWhite else Color(0x14FFFFFF))
+                            .border(1.dp, if (active) NothingWhite else Color(0x28FFFFFF), shape)
                             .clickable(enabled = enabled) { onSelect(id) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = lbl,
-                            color = if (active) Color.White else TextSecondary,
+                            color = if (active) Color.Black else TextSecondary,
                             fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
                         )
                     }
@@ -2315,7 +2394,6 @@ private fun PairingDialog(
     var confirmForget by remember { mutableStateOf(false) }
     var wasInitiallyConnected by remember { mutableStateOf(connState == ConnectionState.CONNECTED) }
 
-    // Auto-close dialog as soon as a fresh connection completes
     LaunchedEffect(connState) {
         if (connState == ConnectionState.CONNECTED && !wasInitiallyConnected) {
             delay(350L)
@@ -2331,20 +2409,22 @@ private fun PairingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF121827),
+        containerColor = Color(0xFF0E0F12),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = if (connState == ConnectionState.CONNECTED) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
                     contentDescription = null,
-                    tint = if (connState == ConnectionState.CONNECTED) AccentGreen else AccentBlue
+                    tint = if (connState == ConnectionState.CONNECTED) AccentGreen else NothingRed
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (connState == ConnectionState.CONNECTED) kState.deviceName else "Pair your keychain",
+                    text = if (connState == ConnectionState.CONNECTED) kState.deviceName.uppercase(Locale.US) else "PAIR KEYCHAIN",
                     color = TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp
                 )
             }
         },
@@ -2379,17 +2459,18 @@ private fun PairingDialog(
                     )
                     if (bleError != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = NothingRed, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(bleError, color = AccentRed, fontSize = 12.sp)
+                            Text(bleError, color = NothingRed, fontSize = 12.sp)
                         }
                     }
                     if (connState == ConnectionState.PAIRING) {
                         Text(
-                            "Waiting for 6-digit PIN confirmation...",
-                            color = AccentBlue,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            "WAITING FOR 6-DIGIT PIN...",
+                            color = NothingRed,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     } else if (devices.isEmpty()) {
                         Text(
@@ -2400,16 +2481,16 @@ private fun PairingDialog(
                     } else {
                         devices.forEach { dev ->
                             val sigLabel = when {
-                                dev.rssi >= -65 -> "Strong signal"
-                                dev.rssi >= -80 -> "Good signal"
-                                else -> "Nearby"
+                                dev.rssi >= -65 -> "STRONG SIGNAL"
+                                dev.rssi >= -80 -> "GOOD SIGNAL"
+                                else -> "NEARBY"
                             }
-                            val itemShape = RoundedCornerShape(14.dp)
+                            val itemShape = RoundedCornerShape(16.dp)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(itemShape)
-                                    .background(Color(0x1CFFFFFF))
+                                    .background(Color(0x18FFFFFF))
                                     .border(1.dp, Color(0x30FFFFFF), itemShape)
                                     .clickable {
                                         wasInitiallyConnected = false
@@ -2421,9 +2502,9 @@ private fun PairingDialog(
                             ) {
                                 Column {
                                     Text(dev.name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(sigLabel, color = TextMuted, fontSize = 12.sp)
+                                    Text(sigLabel, color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                                 }
-                                Text("Pair", color = AccentBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("PAIR", color = NothingRed, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2433,7 +2514,7 @@ private fun PairingDialog(
         confirmButton = {
             if (connState != ConnectionState.CONNECTED) {
                 TextButton(onClick = { KeychainBleManager.startScan() }) {
-                    Text("Scan again", color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                    Text("SCAN AGAIN", color = NothingWhite, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -2445,15 +2526,15 @@ private fun PairingDialog(
     if (confirmForget) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
-            containerColor = Color(0xFF141A2B),
-            title = { Text("Forget this keychain?", color = TextPrimary) },
+            containerColor = Color(0xFF0E0F12),
+            title = { Text("Forget this keychain?", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("This clears the encrypted bond on both your phone and keychain. You will enter a new 6-digit PIN next time.", color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmForget = false
                     KeychainBleManager.disconnect(forget = true)
                     onDismiss()
-                }) { Text("Forget", color = AccentRed, fontWeight = FontWeight.Bold) }
+                }) { Text("FORGET", color = NothingRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmForget = false }) { Text("Cancel", color = TextSecondary) }
