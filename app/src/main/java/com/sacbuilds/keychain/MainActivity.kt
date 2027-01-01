@@ -1,14 +1,18 @@
 package com.sacbuilds.keychain
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,15 +32,33 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -50,19 +72,104 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
-private val BgDark     = Color(0xFF050811)
-private val CardBg     = Color(0xFF0E1526)
-private val CardBorder = Color(0x26FFFFFF)
-private val Accent     = Color(0xFF38BDF8)
-private val Accent2    = Color(0xFF818CF8)
-private val Emerald    = Color(0xFF34D399)
-private val Amber      = Color(0xFFFBBF24)
-private val Rose       = Color(0xFFFB7185)
-private val TextMain   = Color(0xFFF1F5F9)
-private val TextMuted  = Color(0xFF94A3B8)
+// Disciplined Consumer Palette:
+//   - Blue (Accent): primary actions & selections
+//   - Red (Destructive): destructive actions only
+//   - Green (ConnectedGreen): strictly for "Connected" status indicator
+private val BgDark         = Color(0xFF060912)
+private val CardBg         = Color(0xFF101727)
+private val SurfaceElev    = Color(0xFF182236)
+private val CardBorder     = Color(0x22FFFFFF)
+private val Accent         = Color(0xFF38BDF8)
+private val Destructive    = Color(0xFFEF4444)
+private val ConnectedGreen = Color(0xFF22C55E)
+private val TextMain       = Color(0xFFF1F5F9)
+private val TextMuted      = Color(0xFF94A3B8)
+
+private fun isBatteryUnrestricted(ctx: Context): Boolean {
+    val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+}
+
+private fun openBatterySettings(ctx: Context) {
+    try {
+        ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    } catch (_: Exception) {
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", ctx.packageName, null)
+                }
+            )
+        } catch (_: Exception) {}
+    }
+}
+
+private fun formatDuration(ms: Long, showTenth: Boolean = false): String {
+    val safe = ms.coerceAtLeast(0L)
+    val totalSec = if (showTenth) safe / 1000L else (safe + 999L) / 1000L
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    val base = if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    return if (showTenth) "$base.${(safe / 100L) % 10L}" else base
+}
+
+private fun signalStrengthLabel(rssi: Int): String = when {
+    rssi >= -65 -> "Strong signal"
+    rssi >= -80 -> "Good signal"
+    else -> "Nearby"
+}
+
+private fun screenModeLabel(modeId: Int): String = when (modeId) {
+    0 -> "Auto cycle"
+    1 -> "Face only"
+    2 -> "Music & lyrics"
+    3 -> "Clock"
+    4 -> "Weather"
+    5 -> "Pairing screen"
+    6 -> "Canvas"
+    7 -> "Screen off"
+    else -> "Auto cycle"
+}
+
+private data class AppEntry(val pkg: String, val label: String)
+
+private fun loadLaunchableApps(ctx: Context): List<AppEntry> {
+    val pm = ctx.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(intent, 0)
+    }
+    val map = LinkedHashMap<String, String>()
+    for (ri in resolved) {
+        val pkg = ri.activityInfo?.packageName ?: continue
+        if (pkg == ctx.packageName) continue
+        if (!map.containsKey(pkg)) {
+            val lbl = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            map[pkg] = lbl
+        }
+    }
+    for ((pkg, lbl) in KeychainPrefs.KNOWN_APPS) {
+        if (!map.containsKey(pkg)) map[pkg] = lbl
+    }
+    return map.entries.map { AppEntry(it.key, it.value) }.sortedBy { it.label.lowercase() }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,7 +179,8 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Accent,
-                    secondary = Accent2,
+                    secondary = Accent,
+                    error = Destructive,
                     background = BgDark,
                     surface = CardBg,
                     onBackground = TextMain,
@@ -85,6 +193,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class NavTab(val label: String, val icon: ImageVector)
+
 @Composable
 fun KeychainStudioApp() {
     val ctx = LocalContext.current
@@ -94,19 +204,21 @@ fun KeychainStudioApp() {
     val connectedName by KeychainBleManager.connectedName.collectAsState()
     val kState by KeychainBleManager.state.collectAsState()
     val logLine by KeychainBleManager.logLine.collectAsState()
+    val isConnected = bleStatus == BleStatus.CONNECTED
 
     var currentTab by remember { mutableStateOf(0) }
     var showPairDialog by remember { mutableStateOf(false) }
 
     var hasBlePerm by remember { mutableStateOf(KeychainBleManager.hasBlePermissions(ctx)) }
     var hasNotifPerm by remember { mutableStateOf(KeychainCompanionService.isListenerEnabled(ctx)) }
+    var hasBatteryOk by remember { mutableStateOf(isBatteryUnrestricted(ctx)) }
 
-    // Instant permission & auto-reconnect refresh when returning from Android Settings!
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasBlePerm = KeychainBleManager.hasBlePermissions(ctx)
                 hasNotifPerm = KeychainCompanionService.isListenerEnabled(ctx)
+                hasBatteryOk = isBatteryUnrestricted(ctx)
                 if (hasBlePerm) {
                     KeychainBleManager.autoReconnectIfSaved(ctx)
                 }
@@ -139,11 +251,25 @@ fun KeychainStudioApp() {
         permLauncher.launch(list.toTypedArray())
     }
 
-    // Automatically toggle OLED live draw mode when entering/leaving Canvas tab
+    fun openPairSheet() {
+        if (!hasBlePerm) requestAllPermissions()
+        showPairDialog = true
+    }
+
     LaunchedEffect(currentTab, bleStatus) {
         if (bleStatus == BleStatus.CONNECTED) {
             KeychainBleManager.sendCmd("M,${if (currentTab == 2) 1 else 0}")
         }
+    }
+
+    val navTabs = remember {
+        listOf(
+            NavTab("Home", Icons.Rounded.Home),
+            NavTab("Faces", Icons.Rounded.Face),
+            NavTab("Canvas", Icons.Rounded.Edit),
+            NavTab("Alerts", Icons.Rounded.Notifications),
+            NavTab("Config", Icons.Rounded.Settings)
+        )
     }
 
     Scaffold(
@@ -152,42 +278,72 @@ fun KeychainStudioApp() {
             StudioTopBar(
                 status = bleStatus,
                 deviceName = connectedName.ifBlank { kState.deviceName },
-                onPairClick = {
-                    if (!hasBlePerm) requestAllPermissions()
-                    showPairDialog = true
-                }
+                onPairClick = { openPairSheet() }
             )
         },
         bottomBar = {
-            StudioBottomBar(selected = currentTab, onSelect = { currentTab = it })
+            NavigationBar(
+                containerColor = CardBg,
+                tonalElevation = 0.dp
+            ) {
+                navTabs.forEachIndexed { idx, tab ->
+                    NavigationBarItem(
+                        selected = currentTab == idx,
+                        onClick = { currentTab = idx },
+                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        label = {
+                            Text(
+                                tab.label,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Accent,
+                            selectedTextColor = Accent,
+                            indicatorColor = Accent.copy(alpha = 0.16f),
+                            unselectedIconColor = TextMuted,
+                            unselectedTextColor = TextMuted
+                        )
+                    )
+                }
+            }
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF071024), BgDark))
-                )
+                .background(BgDark)
         ) {
-            if (!hasBlePerm || !hasNotifPerm) {
+            if (!isConnected) {
+                DisconnectedBanner(
+                    status = bleStatus,
+                    onConnectClick = { openPairSheet() }
+                )
+            }
+
+            if (!hasBlePerm || !hasNotifPerm || !hasBatteryOk) {
                 SetupChecklistCard(
                     hasBle = hasBlePerm,
                     hasNotif = hasNotifPerm,
+                    hasBatteryOk = hasBatteryOk,
                     onGrantBle = { requestAllPermissions() },
                     onGrantNotif = {
                         ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    }
+                    },
+                    onGrantBattery = { openBatterySettings(ctx) }
                 )
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (currentTab) {
-                    0 -> HomeTab(kState, bleStatus, logLine)
-                    1 -> FacesTab(kState)
-                    2 -> CanvasTab(kState)
-                    3 -> AlertsTab()
-                    4 -> ConfigTab(kState)
+                    0 -> HomeTab(kState, isConnected, currentTab == 2)
+                    1 -> FacesTab(kState, isConnected)
+                    2 -> CanvasTab(kState, isConnected)
+                    3 -> AlertsTab(isConnected)
+                    4 -> ConfigTab(kState, isConnected, hasBatteryOk, bleStatus, logLine)
                 }
             }
         }
@@ -211,25 +367,25 @@ private fun StudioTopBar(
     deviceName: String,
     onPairClick: () -> Unit
 ) {
+    val isConnected = status == BleStatus.CONNECTED
     val dotColor = when (status) {
-        BleStatus.CONNECTED -> Emerald
-        BleStatus.PAIRING -> Amber
-        BleStatus.CONNECTING, BleStatus.SCANNING -> Accent
-        BleStatus.DISCONNECTED -> Color(0xFF64748B)
+        BleStatus.CONNECTED -> ConnectedGreen
+        BleStatus.PAIRING, BleStatus.CONNECTING, BleStatus.SCANNING -> Accent
+        BleStatus.DISCONNECTED -> TextMuted
     }
     val statusLabel = when (status) {
-        BleStatus.CONNECTED -> deviceName
-        BleStatus.PAIRING -> "Enter OLED PIN"
-        BleStatus.CONNECTING -> "Connecting..."
-        BleStatus.SCANNING -> "Scanning..."
-        BleStatus.DISCONNECTED -> "Pair BLE"
+        BleStatus.CONNECTED -> "Connected"
+        BleStatus.PAIRING -> "Enter PIN"
+        BleStatus.CONNECTING -> "Connecting"
+        BleStatus.SCANNING -> "Scanning"
+        BleStatus.DISCONNECTED -> "Connect"
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -239,96 +395,82 @@ private fun StudioTopBar(
                 contentDescription = "sac.builds logo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column {
+                Text("Keychain Studio", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text(
-                    "Keychain Studio",
-                    color = TextMain,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-                Text(
-                    "sac.builds \u2022 Encrypted BLE",
+                    if (isConnected) deviceName else "sac.builds",
                     color = TextMuted,
-                    fontSize = 11.sp
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         Row(
             modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (status == BleStatus.CONNECTED) Color(0x1F34D399) else CardBg)
+                .background(if (isConnected) ConnectedGreen.copy(alpha = 0.14f) else CardBg)
                 .border(
                     1.dp,
-                    if (status == BleStatus.CONNECTED) Color(0x6634D399) else CardBorder,
+                    if (isConnected) ConnectedGreen.copy(alpha = 0.5f) else CardBorder,
                     RoundedCornerShape(999.dp)
                 )
                 .clickable(onClick = onPairClick)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(Modifier.width(7.dp))
+            Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+            Spacer(Modifier.width(8.dp))
             Text(
                 statusLabel,
-                color = if (status == BleStatus.CONNECTED) Emerald else TextMain,
-                fontSize = 12.sp,
+                color = if (isConnected) ConnectedGreen else TextMain,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 1
             )
         }
     }
 }
 
 @Composable
-private fun StudioBottomBar(selected: Int, onSelect: (Int) -> Unit) {
-    val tabs = listOf(
-        "Home" to "\uD83C\uDFB5",
-        "Faces" to "\uD83D\uDC40",
-        "Canvas" to "\uD83C\uDFA8",
-        "Alerts" to "\uD83D\uDD14",
-        "Config" to "\u2699"
-    )
+private fun DisconnectedBanner(
+    status: BleStatus,
+    onConnectClick: () -> Unit
+) {
+    val msg = when (status) {
+        BleStatus.CONNECTING -> "Connecting to your keychain..."
+        BleStatus.PAIRING -> "Check your keychain screen for the 6-digit PIN"
+        BleStatus.SCANNING -> "Looking for nearby keychains..."
+        else -> "Connect your keychain to control screens and sync live updates."
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .background(Color(0xFF0A1020))
-            .border(1.dp, CardBorder)
-            .padding(vertical = 6.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceElev)
+            .border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        tabs.forEachIndexed { idx, (label, icon) ->
-            val on = idx == selected
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (on) Color(0x2638BDF8) else Color.Transparent)
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(icon, fontSize = 16.sp)
-                Text(
-                    label,
-                    fontSize = 10.sp,
-                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                    color = if (on) Accent else TextMuted
-                )
-            }
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text("Keychain not connected", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(msg, color = TextMuted, fontSize = 12.sp)
         }
+        ActionPill(
+            label = if (status == BleStatus.DISCONNECTED) "Connect" else "Status",
+            tint = Accent,
+            onClick = onConnectClick
+        )
     }
 }
 
@@ -336,28 +478,419 @@ private fun StudioBottomBar(selected: Int, onSelect: (Int) -> Unit) {
 private fun SetupChecklistCard(
     hasBle: Boolean,
     hasNotif: Boolean,
+    hasBatteryOk: Boolean,
     onGrantBle: () -> Unit,
-    onGrantNotif: () -> Unit
+    onGrantNotif: () -> Unit,
+    onGrantBattery: () -> Unit
 ) {
-    GlassCard(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-        Text("Quick One-Time Setup", color = Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    GlassCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text("Finish quick setup", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!hasBle) {
-                ActionPill("1. Allow Bluetooth", Accent, Modifier.weight(1f), onGrantBle)
+                ActionPill("Allow Bluetooth access", Accent, Modifier.fillMaxWidth(), onClick = onGrantBle)
             }
             if (!hasNotif) {
-                ActionPill("2. Allow Music & Alerts", Accent2, Modifier.weight(1f), onGrantNotif)
+                ActionPill("Allow music & alert sync", Accent, Modifier.fillMaxWidth(), onClick = onGrantNotif)
+            }
+            if (!hasBatteryOk) {
+                ActionPill("Keep background sync active (Battery)", Accent, Modifier.fillMaxWidth(), onClick = onGrantBattery)
             }
         }
     }
 }
 
 // =============================================================================
-//  TAB 0: HOME (Live Lyrics + Hindi->EN Toggle + Quick Peek + Timer)
+//  LIVE DUAL-OLED PREVIEW WIDGET
 // =============================================================================
 @Composable
-private fun HomeTab(kState: KeychainState, status: BleStatus, logLine: String) {
+private fun DualOledPreviewCard(kState: KeychainState, isConnected: Boolean) {
+    val canvasVersion by KeychainBleManager.canvasVersion.collectAsState()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(5000L)
+        }
+    }
+
+    val faceNameL = kState.faces.getOrElse(kState.faceL) { "Flame" }
+    val faceNameR = kState.faces.getOrElse(kState.faceR) { faceNameL }
+
+    GlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Keychain preview", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(
+                if (isConnected) "Live" else "Offline",
+                color = if (isConnected) ConnectedGreen else TextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // Hardware-style dual OLED bezel housing
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF04060B))
+                .border(1.dp, if (isConnected) Accent.copy(alpha = 0.4f) else CardBorder, RoundedCornerShape(16.dp))
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SingleOledPanel(
+                label = "Left \u2022 ${screenModeLabel(kState.modeL)}",
+                mode = kState.modeL,
+                faceName = faceNameL,
+                mirrorFace = false,
+                kState = kState,
+                isConnected = isConnected,
+                nowMs = nowMs,
+                canvasVersion = canvasVersion,
+                modifier = Modifier.weight(1f)
+            )
+            SingleOledPanel(
+                label = "Right \u2022 ${screenModeLabel(kState.modeR)}",
+                mode = kState.modeR,
+                faceName = faceNameR,
+                mirrorFace = kState.mirrorRight,
+                kState = kState,
+                isConnected = isConnected,
+                nowMs = nowMs,
+                canvasVersion = canvasVersion,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SingleOledPanel(
+    label: String,
+    mode: Int,
+    faceName: String,
+    mirrorFace: Boolean,
+    kState: KeychainState,
+    isConnected: Boolean,
+    nowMs: Long,
+    canvasVersion: Int,
+    modifier: Modifier = Modifier
+) {
+    // Resolve what Auto mode is most likely displaying right now
+    val effectiveMode = when {
+        kState.drawMode && mode != 7 -> 6
+        mode == 0 && kState.musicActive -> 2
+        mode == 0 -> 1
+        else -> mode
+    }
+
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (effectiveMode == 1 && kState.invFace) Color.White else Color.Black)
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                .alpha(if (isConnected) 1f else 0.45f),
+            contentAlignment = Alignment.Center
+        ) {
+            when (effectiveMode) {
+                7 -> {
+                    Text("Off", color = TextMuted, fontSize = 12.sp)
+                }
+                1 -> {
+                    FaceOledArtwork(
+                        faceName = faceName,
+                        inverted = kState.invFace,
+                        mirrorHoriz = mirrorFace,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                2 -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(6.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            if (kState.musicActive) kState.songTitle else "Music idle",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (kState.musicActive) kState.activeLyric else "Play a song",
+                            color = Color(0xFFD6EFFF),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                3 -> {
+                    val fmt = if (kState.use24) "HH:mm" else "h:mm a"
+                    val timeStr = remember(nowMs, kState.use24) {
+                        SimpleDateFormat(fmt, Locale.getDefault()).format(Date(nowMs))
+                    }
+                    Text(timeStr, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                }
+                4 -> {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            if (kState.hum >= 0) "${kState.tempC.roundToInt()}\u00B0C" else "--\u00B0C",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            kState.city.take(10),
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                5 -> {
+                    Text(
+                        if (isConnected) "Paired" else "Scan QR",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                }
+                6 -> {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val _v = canvasVersion
+                        val bg = if (kState.invDraw) Color.White else Color.Black
+                        val fg = if (kState.invDraw) Color.Black else Color.White
+                        drawRect(bg)
+                        val pw = size.width / 128f
+                        val ph = size.height / 64f
+                        for (y in 0 until 64) {
+                            val rowOff = y * 128
+                            for (x in 0 until 128) {
+                                if (KeychainBleManager.canvasPixels[rowOff + x]) {
+                                    drawRect(
+                                        color = fg,
+                                        topLeft = Offset(x * pw, y * ph),
+                                        size = Size(pw + 0.5f, ph + 0.5f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// =============================================================================
+//  MONOCHROME OLED VECTOR FACE THUMBNAILS (Replaces Emoji!)
+// =============================================================================
+@Composable
+private fun FaceOledArtwork(
+    faceName: String,
+    inverted: Boolean = false,
+    mirrorHoriz: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (inverted) Color.White else Color.Black
+    val fg = if (inverted) Color.Black else Color.White
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            scaleX = if (mirrorHoriz) -1f else 1f
+        }
+    ) {
+        drawRect(bg)
+        val w = size.width
+        val h = size.height
+        val strokeW = (h * 0.075f).coerceAtLeast(2f)
+
+        when (faceName.lowercase()) {
+            "flame" -> {
+                listOf(0.32f, 0.68f).forEach { cxFrac ->
+                    val cx = w * cxFrac
+                    val p = Path().apply {
+                        moveTo(cx, h * 0.16f)
+                        cubicTo(cx + w * 0.13f, h * 0.36f, cx + w * 0.12f, h * 0.80f, cx, h * 0.84f)
+                        cubicTo(cx - w * 0.12f, h * 0.80f, cx - w * 0.13f, h * 0.36f, cx, h * 0.16f)
+                        close()
+                    }
+                    drawPath(p, color = fg)
+                    drawOval(bg, Offset(cx - w * 0.045f, h * 0.48f), Size(w * 0.09f, h * 0.28f))
+                }
+            }
+            "angry" -> {
+                drawOval(fg, Offset(w * 0.16f, h * 0.34f), Size(w * 0.26f, h * 0.42f))
+                drawOval(fg, Offset(w * 0.58f, h * 0.34f), Size(w * 0.26f, h * 0.42f))
+                val cut = Path().apply {
+                    moveTo(w * 0.10f, h * 0.20f)
+                    lineTo(w * 0.50f, h * 0.46f)
+                    lineTo(w * 0.90f, h * 0.20f)
+                    lineTo(w * 0.90f, h * 0.05f)
+                    lineTo(w * 0.10f, h * 0.05f)
+                    close()
+                }
+                drawPath(cut, bg)
+            }
+            "smile" -> {
+                listOf(0.18f, 0.56f).forEach { xFrac ->
+                    drawArc(
+                        color = fg,
+                        startAngle = 195f,
+                        sweepAngle = 150f,
+                        useCenter = false,
+                        topLeft = Offset(w * xFrac, h * 0.30f),
+                        size = Size(w * 0.26f, h * 0.44f),
+                        style = Stroke(width = strokeW * 1.4f, cap = StrokeCap.Round)
+                    )
+                }
+            }
+            "gengar" -> {
+                val leftEye = Path().apply {
+                    moveTo(w * 0.14f, h * 0.22f)
+                    lineTo(w * 0.45f, h * 0.42f)
+                    lineTo(w * 0.20f, h * 0.50f)
+                    close()
+                }
+                val rightEye = Path().apply {
+                    moveTo(w * 0.86f, h * 0.22f)
+                    lineTo(w * 0.55f, h * 0.42f)
+                    lineTo(w * 0.80f, h * 0.50f)
+                    close()
+                }
+                drawPath(leftEye, fg)
+                drawPath(rightEye, fg)
+                drawArc(
+                    color = fg,
+                    startAngle = 12f,
+                    sweepAngle = 156f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.20f, h * 0.48f),
+                    size = Size(w * 0.60f, h * 0.38f),
+                    style = Stroke(width = strokeW * 1.2f, cap = StrokeCap.Round)
+                )
+            }
+            "headlights" -> {
+                drawRoundRect(fg, Offset(w * 0.10f, h * 0.32f), Size(w * 0.28f, h * 0.34f), CornerRadius(h * 0.12f))
+                drawRoundRect(fg, Offset(w * 0.62f, h * 0.32f), Size(w * 0.28f, h * 0.34f), CornerRadius(h * 0.12f))
+                drawCircle(bg, h * 0.08f, Offset(w * 0.24f, h * 0.49f))
+                drawCircle(bg, h * 0.08f, Offset(w * 0.76f, h * 0.49f))
+                for (i in 0..2) {
+                    val y = h * (0.38f + i * 0.11f)
+                    drawLine(fg, Offset(w * 0.43f, y), Offset(w * 0.57f, y), strokeW * 0.7f)
+                }
+            }
+            "kiss" -> {
+                drawArc(
+                    color = fg, startAngle = 195f, sweepAngle = 150f, useCenter = false,
+                    topLeft = Offset(w * 0.14f, h * 0.32f), size = Size(w * 0.26f, h * 0.38f),
+                    style = Stroke(strokeW * 1.3f, cap = StrokeCap.Round)
+                )
+                drawHeart(Offset(w * 0.70f, h * 0.50f), h * 0.24f, fg)
+            }
+            "lighteyes" -> {
+                listOf(0.30f, 0.70f).forEach { cxFrac ->
+                    val cx = w * cxFrac
+                    val cy = h * 0.50f
+                    drawOval(fg, Offset(cx - w * 0.13f, cy - h * 0.28f), Size(w * 0.26f, h * 0.56f))
+                    drawCircle(bg, h * 0.10f, Offset(cx - w * 0.04f, cy - h * 0.09f))
+                }
+            }
+            "sleepy" -> {
+                listOf(0.16f, 0.56f).forEach { xFrac ->
+                    drawArc(
+                        color = fg, startAngle = 0f, sweepAngle = 180f, useCenter = false,
+                        topLeft = Offset(w * xFrac, h * 0.34f), size = Size(w * 0.28f, h * 0.32f),
+                        style = Stroke(strokeW * 1.3f, cap = StrokeCap.Round)
+                    )
+                    drawLine(fg, Offset(w * xFrac, h * 0.50f), Offset(w * (xFrac + 0.28f), h * 0.50f), strokeW)
+                }
+            }
+            "smirkcry" -> {
+                drawOval(fg, Offset(w * 0.18f, h * 0.26f), Size(w * 0.22f, h * 0.36f))
+                drawOval(fg, Offset(w * 0.60f, h * 0.26f), Size(w * 0.22f, h * 0.36f))
+                drawCircle(fg, h * 0.07f, Offset(w * 0.76f, h * 0.76f))
+                drawLine(fg, Offset(w * 0.38f, h * 0.76f), Offset(w * 0.58f, h * 0.70f), strokeW)
+            }
+            "sneezing" -> {
+                drawLine(fg, Offset(w * 0.18f, h * 0.30f), Offset(w * 0.40f, h * 0.50f), strokeW * 1.3f, StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.40f, h * 0.50f), Offset(w * 0.18f, h * 0.70f), strokeW * 1.3f, StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.82f, h * 0.30f), Offset(w * 0.60f, h * 0.50f), strokeW * 1.3f, StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.60f, h * 0.50f), Offset(w * 0.82f, h * 0.70f), strokeW * 1.3f, StrokeCap.Round)
+            }
+            "wheel" -> {
+                val c = Offset(w * 0.5f, h * 0.5f)
+                val r = h * 0.35f
+                drawCircle(fg, r, c, style = Stroke(strokeW * 1.2f))
+                drawCircle(fg, r * 0.25f, c)
+                for (i in 0 until 6) {
+                    val a = i * (PI / 3.0)
+                    drawLine(fg, c, Offset(c.x + (cos(a) * r).toFloat(), c.y + (sin(a) * r).toFloat()), strokeW * 0.85f)
+                }
+            }
+            "glitch_eye" -> {
+                drawOval(fg, Offset(w * 0.22f, h * 0.22f), Size(w * 0.56f, h * 0.56f), style = Stroke(strokeW))
+                drawCircle(fg, h * 0.15f, Offset(w * 0.50f, h * 0.50f))
+                drawRect(bg, Offset(w * 0.10f, h * 0.44f), Size(w * 0.80f, h * 0.08f))
+                drawRect(fg, Offset(w * 0.30f, h * 0.44f), Size(w * 0.46f, h * 0.07f))
+            }
+            "love" -> {
+                drawHeart(Offset(w * 0.30f, h * 0.50f), h * 0.26f, fg)
+                drawHeart(Offset(w * 0.70f, h * 0.50f), h * 0.26f, fg)
+            }
+            "meteor" -> {
+                drawLine(fg, Offset(w * 0.16f, h * 0.70f), Offset(w * 0.48f, h * 0.22f), strokeW * 1.1f, StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.46f, h * 0.80f), Offset(w * 0.84f, h * 0.26f), strokeW * 1.3f, StrokeCap.Round)
+                drawCircle(fg, h * 0.045f, Offset(w * 0.20f, h * 0.25f))
+                drawCircle(fg, h * 0.04f, Offset(w * 0.78f, h * 0.72f))
+                drawCircle(fg, h * 0.035f, Offset(w * 0.56f, h * 0.20f))
+            }
+            else -> {
+                drawRoundRect(fg, Offset(w * 0.20f, h * 0.28f), Size(w * 0.22f, h * 0.44f), CornerRadius(h * 0.12f))
+                drawRoundRect(fg, Offset(w * 0.58f, h * 0.28f), Size(w * 0.22f, h * 0.44f), CornerRadius(h * 0.12f))
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawHeart(center: Offset, radius: Float, color: Color) {
+    val p = Path().apply {
+        moveTo(center.x, center.y + radius * 0.95f)
+        cubicTo(
+            center.x - radius * 1.4f, center.y + radius * 0.1f,
+            center.x - radius * 1.1f, center.y - radius * 1.1f,
+            center.x, center.y - radius * 0.3f
+        )
+        cubicTo(
+            center.x + radius * 1.1f, center.y - radius * 1.1f,
+            center.x + radius * 1.4f, center.y + radius * 0.1f,
+            center.x, center.y + radius * 0.95f
+        )
+        close()
+    }
+    drawPath(p, color = color)
+}
+
+// =============================================================================
+//  TAB 0: HOME (Dual-OLED Preview + Now Playing & Lyrics + Quick Actions ONLY)
+// =============================================================================
+@Composable
+private fun HomeTab(kState: KeychainState, isConnected: Boolean, isCanvasOpen: Boolean) {
     val ctx = LocalContext.current
     var lyricMode by remember { mutableStateOf(KeychainPrefs.getLyricLangMode(ctx)) }
     val animLabels = listOf("Slide", "Type", "Wave")
@@ -366,64 +899,125 @@ private fun HomeTab(kState: KeychainState, status: BleStatus, logLine: String) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Now Playing & Live Lyrics Card
+        DualOledPreviewCard(kState = kState, isConnected = isConnected)
+
+        // Now Playing & Lyrics
         GlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("\uD83C\uDFB5 Live Music & Lyrics", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Now playing", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 val badge = when {
-                    !kState.musicActive -> "IDLE"
-                    kState.musicPaused -> "PAUSED"
-                    kState.hasSyncedLyrics -> "SYNCED LRC"
-                    kState.hasLyrics -> "LYRICS"
-                    else -> "PLAYING"
+                    !isConnected -> "Offline"
+                    !kState.musicActive -> "Idle"
+                    kState.musicPaused -> "Paused"
+                    kState.hasSyncedLyrics -> "Synced lyrics"
+                    kState.hasLyrics -> "Lyrics"
+                    else -> "Playing"
                 }
                 Text(
                     badge,
-                    color = if (kState.musicActive) Accent else TextMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                    color = if (isConnected && kState.musicActive) Accent else TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
             Spacer(Modifier.height(8.dp))
-            Text(kState.songTitle, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(kState.songArtist, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                kState.songTitle,
+                color = TextMain,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                kState.songArtist,
+                color = TextMuted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
 
-            Spacer(Modifier.height(10.dp))
+            // Monospace reserved strictly for the live lyrics box
+            Spacer(Modifier.height(12.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 64.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF04070F))
-                    .border(1.dp, Color(0x4038BDF8), RoundedCornerShape(12.dp))
-                    .padding(12.dp),
+                    .background(Color(0xFF050811))
+                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     kState.activeLyric,
                     color = Accent,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
-            Text("Hindi / Foreign Lyrics Mode", color = TextMuted, fontSize = 11.sp)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(14.dp))
+            val offsetSec = kState.lyricOffsetDeci / 10.0
+            val timingLabel = when {
+                kState.lyricOffsetDeci == 0 -> "On time"
+                kState.lyricOffsetDeci > 0 -> "+${"%.1f".format(offsetSec)}s early"
+                else -> "${"%.1f".format(offsetSec)}s late"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Lyrics early / late", color = TextMuted, fontSize = 13.sp)
+                Text(timingLabel, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SmallBtn("-0.5s", Modifier.weight(1f), enabled = isConnected) {
+                    KeychainBleManager.sendCmd("LO,-500")
+                }
+                SmallBtn("Reset", Modifier.weight(1f), enabled = isConnected && kState.lyricOffsetDeci != 0) {
+                    KeychainBleManager.sendCmd("LO,0")
+                }
+                SmallBtn("+0.5s", Modifier.weight(1f), enabled = isConnected) {
+                    KeychainBleManager.sendCmd("LO,500")
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Lyric animation", color = TextMuted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                animLabels.forEachIndexed { idx, label ->
+                    SelectPill(
+                        label = label,
+                        selected = kState.lyricAnim == idx,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        onClick = { KeychainBleManager.sendCmd("LA,$idx") }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Hindi lyrics", color = TextMuted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 LyricLangMode.values().forEach { mode ->
-                    val on = lyricMode == mode
                     SelectPill(
                         label = mode.label,
-                        selected = on,
+                        selected = lyricMode == mode,
+                        enabled = true,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             lyricMode = mode
@@ -433,144 +1027,109 @@ private fun HomeTab(kState: KeychainState, status: BleStatus, logLine: String) {
                     )
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallBtn("-0.5s") { KeychainBleManager.sendCmd("LO,-500") }
-                    val sec = kState.lyricOffsetDeci / 10.0
-                    SmallBtn("${if (sec > 0) "+" else ""}${"%.1f".format(sec)}s") {
-                        KeychainBleManager.sendCmd("LO,0")
-                    }
-                    SmallBtn("+0.5s") { KeychainBleManager.sendCmd("LO,500") }
-                }
-                SmallBtn("FX: ${animLabels.getOrElse(kState.lyricAnim) { "Slide" }}") {
-                    KeychainBleManager.sendCmd("LA,${(kState.lyricAnim + 1) % 3}")
-                }
-            }
         }
 
-        // Quick 5s OLED Peek + Sync
+        // Quick Actions
         GlassCard {
-            Row(
+            Text("Quick actions", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Spacer(Modifier.height(10.dp))
+            ActionPill(
+                label = "Sync time & weather",
+                tint = Accent,
+                enabled = isConnected,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Quick OLED Peek (5s)", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                SmallBtn("Sync Time + Wx", accent = Emerald) {
+                onClick = {
                     KeychainBleManager.sendTimeSync()
                     KeychainCompanionService.triggerWeatherSync()
                 }
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Preview on screen (5 seconds)", color = TextMuted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SmallBtn("Clock", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("PK,1") }
+                SmallBtn("Weather", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("PK,2") }
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SmallBtn("Clock", Modifier.weight(1f)) { KeychainBleManager.sendCmd("PK,1") }
-                SmallBtn("Weather", Modifier.weight(1f)) { KeychainBleManager.sendCmd("PK,2") }
-                SmallBtn("Lyrics", Modifier.weight(1f)) { KeychainBleManager.sendCmd("PK,3") }
-                SmallBtn("Charge", Modifier.weight(1f), Emerald) { KeychainBleManager.sendCmd("PK,5") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SmallBtn("Lyrics", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("PK,3") }
+                SmallBtn("Charging", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("PK,5") }
             }
         }
-
-        // Timer & Stopwatch Card
-        GlassCard {
-            Text("\u23F1 Timer & Stopwatch", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SmallBtn("30s", Modifier.weight(1f)) { KeychainBleManager.sendCmd("TM,S,30") }
-                SmallBtn("1m", Modifier.weight(1f)) { KeychainBleManager.sendCmd("TM,S,60") }
-                SmallBtn("5m", Modifier.weight(1f)) { KeychainBleManager.sendCmd("TM,S,300") }
-                SmallBtn("25m", Modifier.weight(1f)) { KeychainBleManager.sendCmd("TM,S,1500") }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SmallBtn(if (kState.tmRun) "Pause Timer" else "Resume Timer", Modifier.weight(1f), Accent) {
-                    KeychainBleManager.sendCmd("TM,T")
-                }
-                SmallBtn("Reset Timer", Modifier.weight(1f), Rose) {
-                    KeychainBleManager.sendCmd("TM,R")
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SmallBtn(if (kState.swRun) "Pause SW" else "Start Stopwatch", Modifier.weight(1f), Accent2) {
-                    KeychainBleManager.sendCmd("SW,T")
-                }
-                SmallBtn("Reset SW", Modifier.weight(1f), Rose) {
-                    KeychainBleManager.sendCmd("SW,R")
-                }
-            }
-        }
-
-        // Status footer
-        Text(
-            "BLE: $status \u2022 $logLine",
-            color = TextMuted,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace
-        )
     }
 }
 
 // =============================================================================
-//  TAB 1: FACES (Disables Shuffle on Direct Pick + Left/Right/Both)
+//  TAB 1: FACES (Monochrome OLED Thumbnails)
 // =============================================================================
 @Composable
-private fun FacesTab(kState: KeychainState) {
-    var target by remember { mutableStateOf("both") } // both, left, right
-    val emojiMap = mapOf(
-        "Flame" to "\uD83D\uDD25", "Angry" to "\uD83D\uDE20", "Smile" to "\uD83D\uDE0A",
-        "Gengar" to "\uD83D\uDC7B", "Headlights" to "\uD83D\uDE97", "Kiss" to "\uD83D\uDE18",
-        "Lighteyes" to "\uD83D\uDCA1", "Sleepy" to "\uD83D\uDE34", "Smirkcry" to "\uD83D\uDE22",
-        "Sneezing" to "\uD83E\uDD27", "Wheel" to "\uD83C\uDFA2", "Glitch_eye" to "\uD83D\uDC41",
-        "Love" to "\uD83D\uDC96", "Meteor" to "\uD83C\uDF20"
-    )
+private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
+    var target by remember { mutableStateOf("both") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         GlassCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SelectPill("Both", target == "both", Modifier.weight(1f)) { target = "both" }
-                SelectPill("Left", target == "left", Modifier.weight(1f)) { target = "left" }
-                SelectPill("Right", target == "right", Modifier.weight(1f)) { target = "right" }
-            }
+            Text("Apply face to", color = TextMuted, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SelectPill("Shuffle: ${if (kState.shuffleOn) "ON" else "OFF"}", kState.shuffleOn, Modifier.weight(1f)) {
+                SelectPill("Both", target == "both", isConnected, Modifier.weight(1f)) { target = "both" }
+                SelectPill("Left", target == "left", isConnected, Modifier.weight(1f)) { target = "left" }
+                SelectPill("Right", target == "right", isConnected, Modifier.weight(1f)) { target = "right" }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SelectPill(
+                    label = if (kState.shuffleOn) "Shuffle: On" else "Shuffle: Off",
+                    selected = kState.shuffleOn,
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f)
+                ) {
                     KeychainBleManager.sendCmd("H,${if (kState.shuffleOn) 0 else 1}")
                 }
-                SelectPill("Invert: ${if (kState.invFace) "ON" else "OFF"}", kState.invFace, Modifier.weight(1f)) {
+                SelectPill(
+                    label = if (kState.invFace) "Invert: On" else "Invert: Off",
+                    selected = kState.invFace,
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f)
+                ) {
                     KeychainBleManager.sendCmd("IF,${if (kState.invFace) 0 else 1}")
                 }
             }
         }
 
-        val rows = kState.faces.withIndex().chunked(3)
+        val rows = kState.faces.withIndex().chunked(2)
         rows.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { (idx, name) ->
                     val active = when (target) {
                         "left" -> idx == kState.faceL
                         "right" -> idx == kState.faceR
                         else -> idx == kState.faceL && idx == kState.faceR
                     }
+                    val displayName = name.replace("_", " ")
+                    val tag = when {
+                        idx == kState.faceL && idx == kState.faceR -> "Both"
+                        idx == kState.faceL -> "Left"
+                        idx == kState.faceR -> "Right"
+                        else -> ""
+                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) Color(0x2B38BDF8) else CardBg)
-                            .border(1.dp, if (active) Accent else CardBorder, RoundedCornerShape(14.dp))
-                            .clickable {
-                                // Turn off Auto Shuffle so user's explicit face choice sticks!
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (active && isConnected) Accent.copy(alpha = 0.14f) else CardBg)
+                            .border(
+                                width = if (active && isConnected) 1.5.dp else 1.dp,
+                                color = if (active && isConnected) Accent else CardBorder,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .alpha(if (isConnected) 1f else 0.45f)
+                            .clickable(enabled = isConnected) {
                                 if (kState.shuffleOn) KeychainBleManager.sendCmd("H,0")
                                 val cmd = when (target) {
                                     "left" -> "FL,$idx"
@@ -579,39 +1138,55 @@ private fun FacesTab(kState: KeychainState) {
                                 }
                                 KeychainBleManager.sendCmd(cmd, withResponse = true)
                             }
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                            .padding(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(emojiMap[name] ?: "\uD83D\uDE42", fontSize = 24.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(name, color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        val tag = when {
-                            idx == kState.faceL && idx == kState.faceR -> "L+R"
-                            idx == kState.faceL -> "Left"
-                            idx == kState.faceR -> "Right"
-                            else -> ""
-                        }
-                        if (tag.isNotEmpty()) {
-                            Text(tag, color = Accent, fontSize = 9.sp)
+                        FaceOledArtwork(
+                            faceName = name,
+                            inverted = kState.invFace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                displayName,
+                                color = TextMain,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (tag.isNotEmpty()) {
+                                Text(tag, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
 }
 
 // =============================================================================
-//  TAB 2: CANVAS (Persistent Across Tabs + Throttled Drag + Clear-First Stamp)
+//  TAB 2: CANVAS (With Undo on Clear + Disabled State When Offline)
 // =============================================================================
 @Composable
-private fun CanvasTab(kState: KeychainState) {
+private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
     val canvasVersion by KeychainBleManager.canvasVersion.collectAsState()
     var erasing by remember { mutableStateOf(false) }
     var penSize by remember { mutableStateOf(2f) }
     var stampText by remember { mutableStateOf("") }
     var clearBeforeStamp by remember { mutableStateOf(true) }
+    var undoBackup by remember { mutableStateOf<BooleanArray?>(null) }
 
     var lastPt by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var lastSendMs by remember { mutableStateOf(0L) }
@@ -652,6 +1227,7 @@ private fun CanvasTab(kState: KeychainState) {
     fun stampTextToCanvas(text: String) {
         val clean = KeychainProtocol.toOledAscii(text).trim()
         if (clean.isEmpty()) return
+        undoBackup = null
         if (clearBeforeStamp) KeychainBleManager.canvasPixels.fill(false)
 
         val bmp = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
@@ -690,33 +1266,70 @@ private fun CanvasTab(kState: KeychainState) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (undoBackup != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SurfaceElev)
+                    .border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Canvas cleared", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallBtn("Undo", accent = Accent) {
+                        val saved = undoBackup
+                        if (saved != null) {
+                            System.arraycopy(saved, 0, KeychainBleManager.canvasPixels, 0, saved.size)
+                            KeychainBleManager.notifyCanvasChanged()
+                            if (isConnected) KeychainBleManager.pushFullCanvas()
+                        }
+                        undoBackup = null
+                    }
+                    SmallBtn("Dismiss") { undoBackup = null }
+                }
+            }
+        }
+
         GlassCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                SelectPill("Brush", !erasing, Modifier.weight(1f)) { erasing = false }
-                SelectPill("Eraser", erasing, Modifier.weight(1f)) { erasing = true }
-                SelectPill("Invert", kState.invDraw, Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SelectPill("Brush", !erasing, isConnected, Modifier.weight(1f)) { erasing = false }
+                SelectPill("Eraser", erasing, isConnected, Modifier.weight(1f)) { erasing = true }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SelectPill("Invert screen", kState.invDraw, isConnected, Modifier.weight(1f)) {
                     KeychainBleManager.sendCmd("ID,${if (kState.invDraw) 0 else 1}")
                 }
-                SmallBtn("Clear", accent = Rose) { KeychainBleManager.clearLocalCanvas(pushToBle = true) }
+                ActionPill("Clear canvas", Destructive, Modifier.weight(1f), enabled = isConnected) {
+                    val hasInk = KeychainBleManager.canvasPixels.any { it }
+                    if (hasInk) undoBackup = KeychainBleManager.canvasPixels.copyOf()
+                    KeychainBleManager.clearLocalCanvas(pushToBle = true)
+                }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(2f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(if (kState.invDraw) Color.White else Color.Black)
-                    .border(2.dp, Accent, RoundedCornerShape(10.dp))
+                    .border(2.dp, if (isConnected) Accent else CardBorder, RoundedCornerShape(12.dp))
+                    .alpha(if (isConnected) 1f else 0.45f)
             ) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(erasing, penSize) {
+                        .pointerInput(erasing, penSize, isConnected) {
+                            if (!isConnected) return@pointerInput
                             detectTapGestures { offset ->
+                                undoBackup = null
                                 val x = ((offset.x / size.width) * 128f).roundToInt().coerceIn(0, 127)
                                 val y = ((offset.y / size.height) * 64f).roundToInt().coerceIn(0, 63)
                                 val sz = penSize.roundToInt()
@@ -725,9 +1338,11 @@ private fun CanvasTab(kState: KeychainState) {
                                 KeychainBleManager.sendCmd("${if (erasing) "E" else "P"},$x,$y,$sz")
                             }
                         }
-                        .pointerInput(erasing, penSize) {
+                        .pointerInput(erasing, penSize, isConnected) {
+                            if (!isConnected) return@pointerInput
                             detectDragGestures(
                                 onDragStart = { offset ->
+                                    undoBackup = null
                                     val x = ((offset.x / size.width) * 128f).roundToInt().coerceIn(0, 127)
                                     val y = ((offset.y / size.height) * 64f).roundToInt().coerceIn(0, 63)
                                     val sz = penSize.roundToInt()
@@ -739,7 +1354,6 @@ private fun CanvasTab(kState: KeychainState) {
                                 },
                                 onDragEnd = {
                                     lastPt = null
-                                    // Full-frame sync on finger lift guarantees zero gaps even after super-fast scribbles!
                                     KeychainBleManager.pushFullCanvas()
                                 },
                                 onDragCancel = { lastPt = null },
@@ -761,7 +1375,6 @@ private fun CanvasTab(kState: KeychainState) {
                             )
                         }
                 ) {
-                    // Read canvasVersion to recompose on pixel updates
                     val _v = canvasVersion
                     val pw = size.width / 128f
                     val ph = size.height / 64f
@@ -781,47 +1394,42 @@ private fun CanvasTab(kState: KeychainState) {
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Brush ${penSize.roundToInt()}px", color = TextMuted, fontSize = 12.sp)
-                Spacer(Modifier.width(10.dp))
+                Text("Brush size: ${penSize.roundToInt()}px", color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.width(12.dp))
                 Slider(
                     value = penSize,
                     onValueChange = { penSize = it },
+                    enabled = isConnected,
                     valueRange = 1f..8f,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // Text Stamp Card with Clear-First toggle
         GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Stamp Text to OLED", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Clear First", color = TextMuted, fontSize = 11.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Switch(checked = clearBeforeStamp, onCheckedChange = { clearBeforeStamp = it })
-                }
-            }
+            ToggleRow(
+                title = "Clear canvas before stamping text",
+                sub = "Prevents new words from overlapping old drawings",
+                checked = clearBeforeStamp,
+                enabled = true,
+                onToggle = { clearBeforeStamp = it }
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = stampText,
                 onValueChange = { stampText = it },
-                placeholder = { Text("e.g. BUSY / SAC.BUILDS", color = TextMuted) },
+                placeholder = { Text("Type text (e.g. BUSY)", color = TextMuted, fontSize = 14.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionPill("Stamp & Push", Accent, Modifier.weight(1f)) {
+                ActionPill("Stamp text", Accent, Modifier.weight(1f), enabled = isConnected) {
                     stampTextToCanvas(stampText)
                 }
-                ActionPill("Sync Full Frame", Emerald, Modifier.weight(1f)) {
+                ActionPill("Send full frame", Accent, Modifier.weight(1f), enabled = isConnected) {
                     KeychainBleManager.pushFullCanvas()
                 }
             }
@@ -830,99 +1438,170 @@ private fun CanvasTab(kState: KeychainState) {
 }
 
 // =============================================================================
-//  TAB 3: ALERTS (OTP & Banking Guard + App Filter List)
+//  TAB 3: ALERTS (Searchable All-Apps Picker + Privacy Guard)
 // =============================================================================
 @Composable
-private fun AlertsTab() {
+private fun AlertsTab(isConnected: Boolean) {
     val ctx = LocalContext.current
     var otpGuard by remember { mutableStateOf(KeychainPrefs.isOtpGuardEnabled(ctx)) }
     var quietScreenOn by remember { mutableStateOf(KeychainPrefs.isQuietWhenScreenOn(ctx)) }
     var allowedApps by remember { mutableStateOf(KeychainPrefs.getAllowedApps(ctx)) }
+    var installedApps by remember { mutableStateOf<List<AppEntry>>(KeychainPrefs.KNOWN_APPS.map { AppEntry(it.first, it.second) }) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showAllApps by remember { mutableStateOf(false) }
 
-    Column(
+    LaunchedEffect(Unit) {
+        installedApps = withContext(Dispatchers.IO) { loadLaunchableApps(ctx) }
+    }
+
+    val displayedApps = remember(installedApps, allowedApps, searchQuery, showAllApps) {
+        val q = searchQuery.trim().lowercase()
+        val base = if (q.isNotEmpty()) {
+            installedApps.filter {
+                it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q)
+            }
+        } else if (showAllApps) {
+            installedApps
+        } else {
+            installedApps.filter { it.pkg in allowedApps || it.pkg in KeychainPrefs.POPULAR_PACKAGES }
+        }
+        base.sortedWith(compareByDescending<AppEntry> { it.pkg in allowedApps }.thenBy { it.label.lowercase() })
+    }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        GlassCard {
-            Text("\uD83D\uDEE1 Privacy & Alert Controls", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
+        item {
+            GlassCard {
+                Text("Privacy & notifications", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Spacer(Modifier.height(8.dp))
 
-            ToggleRow(
-                title = "OTP & Banking Privacy Guard",
-                sub = "Blocks bank OTPs, UPI PINs & debit alerts from OLED",
-                checked = otpGuard,
-                onToggle = {
-                    otpGuard = it
-                    KeychainPrefs.setOtpGuardEnabled(ctx, it)
-                }
-            )
-            ToggleRow(
-                title = "Quiet While Using Phone",
-                sub = "Skip OLED alerts while phone screen is unlocked",
-                checked = quietScreenOn,
-                onToggle = {
-                    quietScreenOn = it
-                    KeychainPrefs.setQuietWhenScreenOn(ctx, it)
-                }
-            )
+                ToggleRow(
+                    title = "Hide OTP & bank alerts",
+                    sub = "Blocks one-time codes, UPI PINs and bank messages",
+                    checked = otpGuard,
+                    onToggle = {
+                        otpGuard = it
+                        KeychainPrefs.setOtpGuardEnabled(ctx, it)
+                    }
+                )
+                ToggleRow(
+                    title = "Pause alerts while phone is unlocked",
+                    sub = "Skip keychain notifications while you are using your phone",
+                    checked = quietScreenOn,
+                    onToggle = {
+                        quietScreenOn = it
+                        KeychainPrefs.setQuietWhenScreenOn(ctx, it)
+                    }
+                )
 
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionPill("Send Test Alert", Accent, Modifier.weight(1f)) {
-                    val json = KeychainProtocol.buildNotifyJson(
-                        app = "WHATSAPP",
-                        title = "sac.builds",
-                        msg = "Encrypted BLE alerts working smoothly!",
-                        sec = 10
-                    )
-                    KeychainBleManager.sendNotificationJson(json)
-                }
-                ActionPill("Clear OLED Alert", Rose, Modifier.weight(1f)) {
-                    KeychainBleManager.clearNotification()
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionPill("Send test alert", Accent, Modifier.weight(1f), enabled = isConnected) {
+                        val json = KeychainProtocol.buildNotifyJson(
+                            app = "WHATSAPP",
+                            title = "sac.builds",
+                            msg = "Your notifications are syncing over encrypted Bluetooth.",
+                            sec = 10
+                        )
+                        KeychainBleManager.sendNotificationJson(json)
+                    }
+                    ActionPill("Clear alert", Destructive, Modifier.weight(1f), enabled = isConnected) {
+                        KeychainBleManager.clearNotification()
+                    }
                 }
             }
         }
 
-        GlassCard {
-            Text("Allowed Apps", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text("SMS is OFF by default for OTP safety", color = TextMuted, fontSize = 11.sp)
-            Spacer(Modifier.height(6.dp))
-            KeychainPrefs.KNOWN_APPS.forEach { (pkg, label) ->
-                val isAllowed = pkg in allowedApps
+        item {
+            GlassCard {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(label, color = TextMain, fontSize = 13.sp)
-                    Switch(
-                        checked = isAllowed,
-                        onCheckedChange = {
-                            KeychainPrefs.setAppAllowed(ctx, pkg, it)
-                            allowedApps = KeychainPrefs.getAllowedApps(ctx)
-                        }
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Apps allowed on keychain", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("${allowedApps.size} enabled \u2022 SMS off by default", color = TextMuted, fontSize = 12.sp)
+                    }
+                    SmallBtn(if (showAllApps) "Popular" else "Show all (${installedApps.size})") {
+                        showAllApps = !showAllApps
+                    }
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextMuted) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextMuted)
+                            }
+                        }
+                    },
+                    placeholder = { Text("Search any installed app...", color = TextMuted, fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        items(displayedApps, key = { it.pkg }) { app ->
+            val isAllowed = app.pkg in allowedApps
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .border(1.dp, if (isAllowed) Accent.copy(alpha = 0.45f) else CardBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    app.label,
+                    color = TextMain,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp)
+                )
+                Switch(
+                    checked = isAllowed,
+                    onCheckedChange = {
+                        KeychainPrefs.setAppAllowed(ctx, app.pkg, it)
+                        allowedApps = KeychainPrefs.getAllowedApps(ctx)
+                    }
+                )
             }
         }
     }
 }
 
 // =============================================================================
-//  TAB 4: CONFIG (Full Firmware Settings: 24h, Night Hours, Scroll, Idle, Sleep)
+//  TAB 4: CONFIG (Screens + Tools [Timer/Stopwatch] + Clock + Weather + Advanced)
 // =============================================================================
 @Composable
-private fun ConfigTab(kState: KeychainState) {
+private fun ConfigTab(
+    kState: KeychainState,
+    isConnected: Boolean,
+    hasBatteryOk: Boolean,
+    bleStatus: BleStatus,
+    logLine: String
+) {
     val ctx = LocalContext.current
     var briSlider by remember(kState.brightness) { mutableStateOf(kState.brightness.toFloat()) }
     var scrollSlider by remember(kState.scrollSpd) { mutableStateOf(kState.scrollSpd.toFloat()) }
     var cityInput by remember { mutableStateOf(KeychainPrefs.getWeatherCity(ctx)) }
     var showSleepConfirm by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
 
     fun pushFullConfig(
         use24: Boolean = kState.use24,
@@ -938,118 +1617,253 @@ private fun ConfigTab(kState: KeychainState) {
         )
     }
 
+    val hasActiveTimer = kState.tmRun || kState.tmAlarm || (kState.tmMs in 1L until kState.tmDurMs)
+    val hasStopwatch = kState.swRun || kState.swMs > 0L
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Dual OLED Modes
+        // TOOLS: Timer & Stopwatch (moved from Home!)
+        GlassCard {
+            Text("Tools", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Timer", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    when {
+                        kState.tmAlarm -> "Time's up"
+                        hasActiveTimer -> formatDuration(kState.tmMs)
+                        else -> "Not set"
+                    },
+                    color = if (kState.tmAlarm) Destructive else if (hasActiveTimer) Accent else TextMuted,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SmallBtn("30s", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("TM,S,30") }
+                SmallBtn("1m", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("TM,S,60") }
+                SmallBtn("5m", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("TM,S,300") }
+                SmallBtn("25m", Modifier.weight(1f), enabled = isConnected) { KeychainBleManager.sendCmd("TM,S,1500") }
+            }
+            if (hasActiveTimer) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (!kState.tmAlarm) {
+                        ActionPill(
+                            label = if (kState.tmRun) "Pause timer" else "Resume timer",
+                            tint = Accent,
+                            enabled = isConnected,
+                            modifier = Modifier.weight(1f)
+                        ) { KeychainBleManager.sendCmd("TM,T") }
+                    }
+                    ActionPill(
+                        label = if (kState.tmAlarm) "Dismiss" else "Reset timer",
+                        tint = Destructive,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f)
+                    ) { KeychainBleManager.sendCmd("TM,R") }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = CardBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Stopwatch", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    formatDuration(kState.swMs, showTenth = true),
+                    color = if (hasStopwatch) TextMain else TextMuted,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                ActionPill(
+                    label = if (kState.swRun) "Pause" else if (hasStopwatch) "Resume" else "Start",
+                    tint = Accent,
+                    enabled = isConnected,
+                    modifier = Modifier.weight(1f)
+                ) { KeychainBleManager.sendCmd("SW,T") }
+                if (hasStopwatch) {
+                    ActionPill(
+                        label = "Reset",
+                        tint = Destructive,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f)
+                    ) { KeychainBleManager.sendCmd("SW,R") }
+                }
+            }
+        }
+
+        // DISPLAY MODES & BRIGHTNESS
         GlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Dual OLED Screen Modes", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                SmallBtn("Swap L & R", accent = Accent) { KeychainBleManager.sendCmd("SWP", true) }
+                Text("Screens & brightness", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                SmallBtn("Swap L & R", accent = Accent, enabled = isConnected) { KeychainBleManager.sendCmd("SWP", true) }
             }
-            Spacer(Modifier.height(8.dp))
-            ModeDropdown("Left OLED", kState.modeL) { KeychainBleManager.sendCmd("ML,$it", true) }
-            Spacer(Modifier.height(6.dp))
-            ModeDropdown("Right OLED", kState.modeR) { KeychainBleManager.sendCmd("MR,$it", true) }
-
             Spacer(Modifier.height(10.dp))
-            Text("Brightness: ${(briSlider / 2.55f).roundToInt()}%", color = TextMuted, fontSize = 12.sp)
+            ModeDropdown("Left screen", kState.modeL, isConnected) { KeychainBleManager.sendCmd("ML,$it", true) }
+            Spacer(Modifier.height(8.dp))
+            ModeDropdown("Right screen", kState.modeR, isConnected) { KeychainBleManager.sendCmd("MR,$it", true) }
+
+            Spacer(Modifier.height(12.dp))
+            Text("Brightness: ${(briSlider / 2.55f).roundToInt()}%", color = TextMuted, fontSize = 13.sp)
             Slider(
                 value = briSlider,
                 onValueChange = { briSlider = it },
                 onValueChangeFinished = { KeychainBleManager.sendCmd("BR,${briSlider.roundToInt()}", true) },
+                enabled = isConnected,
                 valueRange = 1f..255f
             )
 
-            ToggleRow("Mirror Right Face", "Flips right eye animation horizontally", kState.mirrorRight) {
+            ToggleRow("Mirror right face", "Flips the right eye animation horizontally", kState.mirrorRight, isConnected) {
                 KeychainBleManager.sendCmd("MF,${if (it) 1 else 0}", true)
             }
-            ToggleRow("OLED Burn-In Pixel Shift", "Shifts static HUD by 1px every 3 min", kState.burnShift) {
+            ToggleRow("Screen burn-in protection", "Gently shifts static layouts every 3 minutes", kState.burnShift, isConnected) {
                 KeychainBleManager.sendCmd("BS,${if (it) 1 else 0}", true)
             }
         }
 
-        // Clock, Night Dim Hours & Scroll Speed
+        // CLOCK, NIGHT DIM & SCROLL SPEED
         GlassCard {
-            Text("Clock, Night Dim & Marquee", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Clock & text", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Spacer(Modifier.height(6.dp))
 
-            ToggleRow("24-Hour Clock Format", "Show 19:30 instead of 7:30 PM", kState.use24) {
+            ToggleRow("24-hour clock", "Show 19:30 instead of 7:30 PM", kState.use24, isConnected) {
                 pushFullConfig(use24 = it)
             }
-            ToggleRow("Auto Night Dimming", "Ultra-low contrast during sleep hours", kState.nightDim) {
+            ToggleRow("Auto night dimming", "Lower screen brightness during sleep hours", kState.nightDim, isConnected) {
                 KeychainBleManager.sendCmd("ND,${if (it) 1 else 0}", true)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                HourStepper("Dim Start", kState.nightFrom, Modifier.weight(1f)) { next ->
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                HourStepper("Dim start", kState.nightFrom, isConnected, Modifier.weight(1f)) { next ->
                     pushFullConfig(nightFrom = next)
                 }
-                HourStepper("Dim End", kState.nightTo, Modifier.weight(1f)) { next ->
+                HourStepper("Dim end", kState.nightTo, isConnected, Modifier.weight(1f)) { next ->
                     pushFullConfig(nightTo = next)
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-            Text("Marquee Scroll Speed: ${scrollSlider.roundToInt()} px/s", color = TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            Text("Text scroll speed: ${scrollSlider.roundToInt()} px/s", color = TextMuted, fontSize = 13.sp)
             Slider(
                 value = scrollSlider,
                 onValueChange = { scrollSlider = it },
                 onValueChangeFinished = { pushFullConfig(scrollSpd = scrollSlider.roundToInt()) },
+                enabled = isConnected,
                 valueRange = 10f..60f
             )
         }
 
-        // Weather City
+        // WEATHER
         GlassCard {
-            Text("Weather City (Open-Meteo, Free)", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Weather city", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = cityInput,
                 onValueChange = { cityInput = it },
                 singleLine = true,
-                placeholder = { Text("Bengaluru", color = TextMuted) },
+                placeholder = { Text("Bengaluru", color = TextMuted, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(8.dp))
-            ActionPill("Save & Push Weather Now", Emerald, Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(10.dp))
+            ActionPill("Save & update weather", Accent, Modifier.fillMaxWidth(), enabled = isConnected) {
                 KeychainPrefs.setWeatherCity(ctx, cityInput)
                 pushFullConfig(city = cityInput)
                 KeychainCompanionService.triggerWeatherSync()
             }
         }
 
-        // Power & Idle Auto-Off
+        // POWER & BATTERY
         GlassCard {
-            Text("Battery & Power", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(6.dp))
-            ToggleRow("Eco Power Mode", "Caps brightness & lowers FPS for longer battery", kState.ecoMode) {
+            Text("Battery & power", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text("Phone background sync", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (hasBatteryOk) "Unrestricted" else "Battery optimization may pause sync",
+                        color = if (hasBatteryOk) TextMuted else Accent,
+                        fontSize = 12.sp
+                    )
+                }
+                SmallBtn(if (hasBatteryOk) "Settings" else "Fix", accent = if (hasBatteryOk) TextMain else Accent) {
+                    openBatterySettings(ctx)
+                }
+            }
+
+            ToggleRow("Keychain eco mode", "Lower brightness and frame rate for longer battery life", kState.ecoMode, isConnected) {
                 KeychainBleManager.sendCmd("EC,${if (it) 1 else 0}", true)
             }
 
-            Spacer(Modifier.height(6.dp))
-            Text("Idle Auto-Off Screen", color = TextMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            val idleOpts = listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 60 to "60m")
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Turn off screens when idle", color = TextMuted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            val idleOpts = listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "1h")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 idleOpts.forEach { (mins, lbl) ->
-                    SelectPill(lbl, kState.idleOffMin == mins, Modifier.weight(1f)) {
+                    SelectPill(lbl, kState.idleOffMin == mins, isConnected, Modifier.weight(1f)) {
                         KeychainBleManager.sendCmd("IO,$mins", true)
                     }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-            ActionPill("Put Keychain into Deep Sleep", Rose, Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(14.dp))
+            ActionPill("Put keychain to sleep", Destructive, Modifier.fillMaxWidth(), enabled = isConnected) {
                 showSleepConfirm = true
+            }
+        }
+
+        // ADVANCED (Collapsed BLE diagnostics & log moved off Home)
+        GlassCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { showAdvanced = !showAdvanced },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Advanced", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Toggle advanced",
+                    tint = TextMuted
+                )
+            }
+            if (showAdvanced) {
+                Spacer(Modifier.height(8.dp))
+                Text("Connection status: $bleStatus", color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("Latest event: $logLine", color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("App version 1.3.0", color = TextMuted, fontSize = 12.sp)
             }
         }
     }
@@ -1058,23 +1872,23 @@ private fun ConfigTab(kState: KeychainState) {
         AlertDialog(
             onDismissRequest = { showSleepConfirm = false },
             containerColor = CardBg,
-            title = { Text("Deep Sleep Keychain?", color = TextMain) },
-            text = { Text("Both OLEDs and BLE will turn off to save battery. Press button D2 on your keychain to wake it back up.", color = TextMuted) },
+            title = { Text("Put keychain to sleep?", color = TextMain) },
+            text = { Text("Both screens and Bluetooth will turn off to save power. Press the button on your keychain to wake it up.", color = TextMuted, fontSize = 14.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     showSleepConfirm = false
                     KeychainBleManager.sendCmd("ZZ", true)
-                }) { Text("Sleep Now", color = Rose) }
+                }) { Text("Sleep now", color = Destructive, fontSize = 14.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { showSleepConfirm = false }) { Text("Cancel", color = TextMain) }
+                TextButton(onClick = { showSleepConfirm = false }) { Text("Cancel", color = TextMain, fontSize = 14.sp) }
             }
         )
     }
 }
 
 // =============================================================================
-//  BLE PAIR / DISCONNECT / FORGET DIALOG
+//  STREAMLINED PAIRING DIALOG (Auto-Closes, Numbered PIN Steps, Forget Confirm)
 // =============================================================================
 @Composable
 private fun PairDeviceDialog(
@@ -1087,55 +1901,70 @@ private fun PairDeviceDialog(
     val savedMac = remember(status) { KeychainPrefs.getSavedMac(ctx) }
     val savedName = remember(status) { KeychainPrefs.getSavedName(ctx) }
 
+    // Auto-close dialog as soon as a fresh connection completes!
+    val openedWhileDisconnected = remember { status != BleStatus.CONNECTED }
+    LaunchedEffect(status) {
+        if (openedWhileDisconnected && status == BleStatus.CONNECTED) {
+            onDismiss()
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (status == BleStatus.DISCONNECTED) {
             KeychainBleManager.startScan(ctx)
         }
     }
 
+    var showForgetConfirm by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         title = {
-            Text("Encrypted BLE Pairing", color = TextMain, fontWeight = FontWeight.Bold)
+            Text("Connect keychain", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (status == BleStatus.PAIRING) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x26FBBF24))
-                            .border(1.dp, Amber, RoundedCornerShape(12.dp))
-                            .padding(10.dp)
+                            .background(SurfaceElev)
+                            .border(1.dp, Accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            "Look at your Keychain OLED and type the 6-digit BLE PAIR PIN into Android's pairing prompt!",
-                            color = Amber,
-                            fontSize = 12.sp
-                        )
+                        Text("Enter your pairing PIN", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("1. Look at your keychain screen for the 6-digit PIN.", color = TextMuted, fontSize = 13.sp)
+                        Text("2. Enter that PIN in the Android pairing popup.", color = TextMuted, fontSize = 13.sp)
+                        Text("3. This window closes automatically once connected.", color = TextMuted, fontSize = 13.sp)
                     }
                 }
 
                 if (status == BleStatus.CONNECTED) {
-                    Text("Connected to $connectedName", color = Emerald, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Connected to ${connectedName.ifBlank { "Keychain" }}",
+                        color = ConnectedGreen,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        ActionPill("Disconnect", Amber, Modifier.weight(1f)) {
+                        ActionPill("Disconnect", Accent, Modifier.weight(1f)) {
                             KeychainBleManager.disconnect(userInitiated = true)
                         }
-                        ActionPill("Forget", Rose, Modifier.weight(1f)) {
-                            KeychainBleManager.forgetDevice(ctx)
+                        ActionPill("Forget", Destructive, Modifier.weight(1f)) {
+                            showForgetConfirm = true
                         }
                     }
                 } else if (savedMac != null) {
-                    Text("Saved: ${savedName ?: savedMac}", color = TextMuted, fontSize = 12.sp)
+                    Text("Saved keychain: ${savedName ?: "Keychain"}", color = TextMuted, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         ActionPill("Reconnect", Accent, Modifier.weight(1f)) {
                             KeychainBleManager.connect(ctx, savedMac, savedName)
                         }
-                        ActionPill("Forget", Rose, Modifier.weight(1f)) {
-                            KeychainBleManager.forgetDevice(ctx)
+                        ActionPill("Forget", Destructive, Modifier.weight(1f)) {
+                            showForgetConfirm = true
                         }
                     }
                 }
@@ -1145,42 +1974,43 @@ private fun PairDeviceDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Nearby Keychains", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    SmallBtn(if (status == BleStatus.SCANNING) "Scanning..." else "Scan") {
+                    Text("Nearby keychains", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    SmallBtn(if (status == BleStatus.SCANNING) "Scanning..." else "Scan again") {
                         KeychainBleManager.startScan(ctx)
                     }
                 }
 
                 if (scanned.isEmpty()) {
                     Text(
-                        "Power on your XIAO ESP32-C3 keychain with keychain_ble.ino flashed.",
+                        "Turn on your keychain and hold it close to your phone.",
                         color = TextMuted,
-                        fontSize = 12.sp
+                        fontSize = 13.sp
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.heightIn(max = 180.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.heightIn(max = 200.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(scanned) { dev ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF070C18))
-                                    .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SurfaceElev)
+                                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
                                     .clickable {
                                         KeychainBleManager.connect(ctx, dev.address, dev.name)
                                     }
-                                    .padding(10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column {
-                                    Text(dev.name, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(dev.address, color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    Text(dev.name, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(signalStrengthLabel(dev.rssi), color = TextMuted, fontSize = 12.sp)
                                 }
-                                Text("${dev.rssi} dBm", color = Accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                Text("Pair", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1188,13 +2018,37 @@ private fun PairDeviceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = Accent) }
+            TextButton(onClick = onDismiss) { Text("Close", color = Accent, fontSize = 14.sp) }
         }
     )
+
+    if (showForgetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showForgetConfirm = false },
+            containerColor = CardBg,
+            title = { Text("Forget this keychain?", color = TextMain) },
+            text = {
+                Text(
+                    "This unpairs the keychain from your phone. You'll need to enter a new 6-digit PIN next time you connect.",
+                    color = TextMuted,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showForgetConfirm = false
+                    KeychainBleManager.forgetDevice(ctx)
+                }) { Text("Forget", color = Destructive, fontSize = 14.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgetConfirm = false }) { Text("Cancel", color = TextMain, fontSize = 14.sp) }
+            }
+        )
+    }
 }
 
 // =============================================================================
-//  Shared UI Components
+//  SHARED UI COMPONENTS (>= 48dp Touch Targets, >= 12sp Typography)
 // =============================================================================
 @Composable
 private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -1204,95 +2058,144 @@ private fun GlassCard(modifier: Modifier = Modifier, content: @Composable Column
             .clip(RoundedCornerShape(18.dp))
             .background(CardBg)
             .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .padding(16.dp),
         content = content
     )
 }
 
 @Composable
-private fun ActionPill(label: String, tint: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ActionPill(
+    label: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(tint.copy(alpha = 0.2f))
-            .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = tint, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
-    }
-}
-
-@Composable
-private fun SelectPill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Accent.copy(alpha = 0.22f) else Color(0xFF090F1E))
-            .border(1.dp, if (selected) Accent else CardBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 6.dp),
+            .background(tint.copy(alpha = if (enabled) 0.18f else 0.08f))
+            .border(1.dp, tint.copy(alpha = if (enabled) 0.55f else 0.22f), RoundedCornerShape(12.dp))
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            color = if (selected) Accent else TextMuted,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun SmallBtn(label: String, modifier: Modifier = Modifier, accent: Color = TextMain, onClick: () -> Unit) {
+private fun SelectPill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF151F36))
-            .border(1.dp, if (accent == TextMain) CardBorder else accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Accent.copy(alpha = 0.2f) else SurfaceElev)
+            .border(1.dp, if (selected) Accent else CardBorder, RoundedCornerShape(12.dp))
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            label,
+            color = if (selected) Accent else TextMain,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
-private fun ToggleRow(title: String, sub: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+private fun SmallBtn(
+    label: String,
+    modifier: Modifier = Modifier,
+    accent: Color = TextMain,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceElev)
+            .border(1.dp, if (accent == TextMain) CardBorder else accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    sub: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onToggle: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(sub, color = TextMuted, fontSize = 11.sp)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(sub, color = TextMuted, fontSize = 12.sp)
         }
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onToggle)
     }
 }
 
 @Composable
-private fun ModeDropdown(label: String, currentMode: Int, onPick: (Int) -> Unit) {
+private fun ModeDropdown(label: String, currentMode: Int, enabled: Boolean, onPick: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val curLabel = KeychainProtocol.SCREEN_MODES.firstOrNull { it.first == currentMode }?.second ?: "Auto Cycle"
+    val curLabel = screenModeLabel(currentMode)
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = TextMuted, fontSize = 13.sp)
+        Text(label, color = TextMuted, fontSize = 14.sp)
         Box {
-            SmallBtn("$curLabel \u25BE") { expanded = true }
+            SmallBtn("$curLabel \u25BE", enabled = enabled) { expanded = true }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                KeychainProtocol.SCREEN_MODES.forEach { (id, name) ->
+                KeychainProtocol.SCREEN_MODES.forEach { (id, _) ->
                     DropdownMenuItem(
-                        text = { Text(name) },
+                        text = { Text(screenModeLabel(id), fontSize = 14.sp) },
                         onClick = {
                             expanded = false
                             onPick(id)
@@ -1305,21 +2208,31 @@ private fun ModeDropdown(label: String, currentMode: Int, onPick: (Int) -> Unit)
 }
 
 @Composable
-private fun HourStepper(label: String, hour: Int, modifier: Modifier = Modifier, onChange: (Int) -> Unit) {
+private fun HourStepper(
+    label: String,
+    hour: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onChange: (Int) -> Unit
+) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF090F1E))
-            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-            .padding(8.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceElev)
+            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(label, color = TextMuted, fontSize = 11.sp)
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallBtn("-") { onChange((hour + 23) % 24) }
-            Text("%02d:00".format(hour), color = TextMain, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            SmallBtn("+") { onChange((hour + 1) % 24) }
+        Text(label, color = TextMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SmallBtn("-", enabled = enabled) { onChange((hour + 23) % 24) }
+            Text("%02d:00".format(hour), color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            SmallBtn("+", enabled = enabled) { onChange((hour + 1) % 24) }
         }
     }
 }
