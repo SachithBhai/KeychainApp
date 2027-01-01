@@ -12,8 +12,8 @@ android {
         applicationId = "com.sacbuilds.keychain"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.4.2"
+        versionCode = 11
+        versionName = "1.4.5"
     }
 
     buildTypes {
