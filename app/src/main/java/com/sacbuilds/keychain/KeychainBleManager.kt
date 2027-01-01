@@ -1,483 +1,412 @@
 package com.sacbuilds.keychain
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
+import android.bluetooth.*
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
-import android.util.Log
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.TimeZone
-import java.util.UUID
+import kotlin.math.min
 
-/**
- * Thread-safe singleton BLE GATT controller speaking the encrypted `keychain_ble.ino` protocol:
- *  - Handles AES-128 LE Secure Connections + 6-digit OLED passkey bonding cleanly
- *  - Waits for `onDescriptorWrite` before initial SYNC (no blind timing assumptions)
- *  - Serialized coroutine write worker with automatic 3x retry on GATT errors
- *  - Respects manual Disconnect & supports true Forget Device (`UNPAIR` + OS bond removal)
- *  - Persists 128x64 canvas pixels across Compose tab switches
- */
+enum class BleStatus { DISCONNECTED, SCANNING, CONNECTING, PAIRING, CONNECTED }
+
+data class ScannedKeychain(
+    val name: String,
+    val address: String,
+    val rssi: Int
+)
+
+private data class BleWriteOp(
+    val charUuid: java.util.UUID,
+    val payload: ByteArray,
+    val withResponse: Boolean
+)
+
 @SuppressLint("MissingPermission")
 object KeychainBleManager {
-    private const val TAG = "KeychainBLE"
-    private const val GATT_INSUFFICIENT_AUTH = 5
-    private const val GATT_INSUFFICIENT_ENC = 15
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private lateinit var appCtx: Context
-    private lateinit var prefs: KeychainPrefs
-    private var initialized = false
-
-    private var gatt: BluetoothGatt? = null
-    private var cmdChar: BluetoothGattCharacteristic? = null
-    private var stateChar: BluetoothGattCharacteristic? = null
-    private var lyricsChar: BluetoothGattCharacteristic? = null
-    private var notifyChar: BluetoothGattCharacteristic? = null
-    private var canvasChar: BluetoothGattCharacteristic? = null
-
-    @Volatile
-    private var negotiatedMtu = 23
-    @Volatile
-    private var cccdRetryCount = 0
-
-    // Persistent 128x64 monochrome pixel buffer shared across tab switches
-    val canvasPixels = BooleanArray(128 * 64)
-    private val _canvasVersion = MutableStateFlow(0)
-    val canvasVersion: StateFlow<Int> = _canvasVersion.asStateFlow()
-
-    fun bumpCanvasVersion() {
-        _canvasVersion.update { it + 1 }
-    }
-
-    private data class WriteOp(
-        val charUuid: UUID,
-        val payload: ByteArray,
-        val withResponse: Boolean = true
-    )
-
-    private val writeChannel = Channel<WriteOp>(capacity = 256)
-    @Volatile
-    private var pendingWriteAck: CompletableDeferred<Boolean>? = null
-
-    private val _connStatus = MutableStateFlow(BleConnStatus.DISCONNECTED)
-    val connStatus: StateFlow<BleConnStatus> = _connStatus.asStateFlow()
+    private val _status = MutableStateFlow(BleStatus.DISCONNECTED)
+    val status: StateFlow<BleStatus> = _status.asStateFlow()
 
     private val _connectedName = MutableStateFlow("")
     val connectedName: StateFlow<String> = _connectedName.asStateFlow()
 
-    private val _scannedDevices = MutableStateFlow<List<ScannedDevice>>(emptyList())
-    val scannedDevices: StateFlow<List<ScannedDevice>> = _scannedDevices.asStateFlow()
-
     private val _state = MutableStateFlow(KeychainState())
     val state: StateFlow<KeychainState> = _state.asStateFlow()
 
-    private val _telemetry = MutableStateFlow(TelemetryState())
-    val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
+    private val _scanned = MutableStateFlow<List<ScannedKeychain>>(emptyList())
+    val scanned: StateFlow<List<ScannedKeychain>> = _scanned.asStateFlow()
 
-    private val _tools = MutableStateFlow(ToolTelemetry())
-    val tools: StateFlow<ToolTelemetry> = _tools.asStateFlow()
+    private val _logLine = MutableStateFlow("Ready to pair over encrypted BLE")
+    val logLine: StateFlow<String> = _logLine.asStateFlow()
 
-    private val _logs = MutableStateFlow<List<String>>(listOf("Ready to pair with Keychain BLE."))
-    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+    // Persistent 128x64 monochrome drawing canvas (survives tab switches!)
+    private val _canvasVersion = MutableStateFlow(0)
+    val canvasVersion: StateFlow<Int> = _canvasVersion.asStateFlow()
+    val canvasPixels = BooleanArray(128 * 64)
 
-    private var activeScanCallback: ScanCallback? = null
+    private var appContext: Context? = null
+    private var gatt: BluetoothGatt? = null
+    private var targetDevice: BluetoothDevice? = null
+    private var cCmd: BluetoothGattCharacteristic? = null
+    private var cState: BluetoothGattCharacteristic? = null
+    private var cLyr: BluetoothGattCharacteristic? = null
+    private var cNtf: BluetoothGattCharacteristic? = null
+    private var cCan: BluetoothGattCharacteristic? = null
 
-    private val bondReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
-            @Suppress("DEPRECATION")
-            val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
-            val g = gatt ?: return
-            if (dev.address != g.device?.address) return
+    @Volatile private var writeAck: CompletableDeferred<Int>? = null
+    @Volatile private var linkReady = false
+    @Volatile private var bondReceiverRegistered = false
 
-            val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
-            val prevState = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_NONE)
-            when (bondState) {
-                BluetoothDevice.BOND_BONDING -> {
-                    _connStatus.value = BleConnStatus.PAIRING
-                    log("Enter the 6-digit PIN shown on your Keychain OLEDs...")
-                }
-                BluetoothDevice.BOND_BONDED -> {
-                    log("Encrypted BLE bond established!")
-                    if (stateChar != null) {
-                        cccdRetryCount = 0
-                        enableStateNotifications(g)
-                    }
-                }
-                BluetoothDevice.BOND_NONE -> {
-                    if (prevState == BluetoothDevice.BOND_BONDING) {
-                        log("Pairing cancelled or wrong PIN.")
-                        disconnectInternal(clearSaved = false, markUserDisconnected = false)
-                        _connStatus.value = BleConnStatus.DISCONNECTED
-                    }
-                }
-            }
+    private val writeChannel = Channel<BleWriteOp>(capacity = 256)
+    private var reconnectJob: Job? = null
+    private var scanTimeoutJob: Job? = null
+    private var onReadyListener: (() -> Unit)? = null
+
+    init {
+        startWritePump()
+    }
+
+    fun init(ctx: Context, onReady: (() -> Unit)? = null) {
+        appContext = ctx.applicationContext
+        if (onReady != null) onReadyListener = onReady
+        registerBondReceiverIfNeeded(ctx.applicationContext)
+    }
+
+    fun hasBlePermissions(ctx: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
     }
 
-    fun init(context: Context) {
-        if (initialized) return
-        appCtx = context.applicationContext
-        prefs = KeychainPrefs(appCtx)
-        initialized = true
-        ContextCompat.registerReceiver(
-            appCtx,
-            bondReceiver,
-            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED),
-            ContextCompat.RECEIVER_EXPORTED
-        )
-        startWriteWorker()
+    private fun log(msg: String) {
+        _logLine.value = msg
     }
 
-    fun isConnected(): Boolean = _connStatus.value == BleConnStatus.CONNECTED
-    fun hasSavedDevice(): Boolean = initialized && !prefs.lastDeviceMac.isNullOrBlank()
-    fun savedDeviceName(): String = if (initialized) prefs.lastDeviceName else "Keychain"
-    fun savedDeviceMac(): String? = if (initialized) prefs.lastDeviceMac else null
-
-    private fun adapter(): BluetoothAdapter? {
-        val mgr = appCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private fun getAdapter(ctx: Context): BluetoothAdapter? {
+        val mgr = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         return mgr?.adapter
     }
 
-    fun log(msg: String) {
-        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        Log.d(TAG, msg)
-        _logs.update { (listOf("[$ts] $msg") + it).take(35) }
-    }
-
-    /** Starts scanning for nearby Keychain BLE units. */
-    fun startScan() {
-        val bt = adapter()
-        if (bt == null || !bt.isEnabled) {
-            log("Please turn on Bluetooth.")
-            return
-        }
-        stopScan()
-        _scannedDevices.value = emptyList()
-        if (_connStatus.value == BleConnStatus.DISCONNECTED) {
-            _connStatus.value = BleConnStatus.SCANNING
-        }
-
-        val scanner = bt.bluetoothLeScanner ?: return
-        val seen = linkedMapOf<String, ScannedDevice>()
-
-        val cb = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val dev = result.device ?: return
-                val name = dev.name ?: result.scanRecord?.deviceName ?: ""
-                val hasUuid = result.scanRecord?.serviceUuids
-                    ?.contains(ParcelUuid(KeychainProtocol.SVC_UUID)) == true
-                if (!hasUuid && !name.startsWith("Keychain", ignoreCase = true)) return
-
-                val label = name.ifBlank { "Keychain (${dev.address.takeLast(5)})" }
-                seen[dev.address] = ScannedDevice(label, dev.address, result.rssi)
-                _scannedDevices.value = seen.values.sortedByDescending { it.rssi }
+    private val bondReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
             }
-
-            override fun onScanFailed(errorCode: Int) {
-                log("BLE scan error: $errorCode")
-                if (_connStatus.value == BleConnStatus.SCANNING) {
-                    _connStatus.value = BleConnStatus.DISCONNECTED
+            if (dev == null || dev.address != targetDevice?.address) return
+            val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            when (state) {
+                BluetoothDevice.BOND_BONDING -> {
+                    _status.value = BleStatus.PAIRING
+                    log("Check OLED for 6-digit BLE PAIR PIN")
+                }
+                BluetoothDevice.BOND_BONDED -> {
+                    log("Encrypted BLE bond complete! Enabling sync...")
+                    val g = gatt
+                    if (g != null && cState != null) {
+                        enableStateNotifications(g)
+                    } else {
+                        g?.discoverServices()
+                    }
+                }
+                BluetoothDevice.BOND_NONE -> {
+                    if (_status.value == BleStatus.PAIRING) {
+                        log("Pairing cancelled or wrong PIN")
+                        disconnect(userInitiated = true)
+                    }
                 }
             }
         }
-        activeScanCallback = cb
+    }
 
+    private fun registerBondReceiverIfNeeded(ctx: Context) {
+        if (bondReceiverRegistered) return
+        try {
+            val filter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(bondReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                ctx.registerReceiver(bondReceiver, filter)
+            }
+            bondReceiverRegistered = true
+        } catch (_: Exception) {}
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val dev = result.device ?: return
+            val name = result.scanRecord?.deviceName ?: dev.name ?: "Keychain BLE"
+            val item = ScannedKeychain(name, dev.address, result.rssi)
+            val cur = _scanned.value.toMutableList()
+            val idx = cur.indexOfFirst { it.address == item.address }
+            if (idx >= 0) cur[idx] = item else cur.add(item)
+            _scanned.value = cur.sortedByDescending { it.rssi }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            log("BLE scan failed (code $errorCode)")
+            if (_status.value == BleStatus.SCANNING) _status.value = BleStatus.DISCONNECTED
+        }
+    }
+
+    fun startScan(ctx: Context) {
+        init(ctx)
+        if (!hasBlePermissions(ctx)) {
+            log("Grant Bluetooth permissions first")
+            return
+        }
+        val adapter = getAdapter(ctx)
+        if (adapter == null || !adapter.isEnabled) {
+            log("Turn on Bluetooth to scan")
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner ?: return
+        stopScan(ctx)
+        _scanned.value = emptyList()
+        if (_status.value == BleStatus.DISCONNECTED) _status.value = BleStatus.SCANNING
+        log("Scanning for Keychain BLE...")
+
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(ParcelUuid(KeychainProtocol.SVC_UUID))
+            .build()
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
         try {
-            scanner.startScan(null, settings, cb)
-            log("Scanning for Keychain BLE...")
+            scanner.startScan(listOf(filter), settings, scanCallback)
+            scanTimeoutJob?.cancel()
+            scanTimeoutJob = scope.launch {
+                delay(12_000)
+                stopScan(ctx)
+            }
         } catch (e: Exception) {
-            log("Scan failed: ${e.message}")
+            log("Scan error: ${e.message}")
         }
     }
 
-    fun stopScan() {
-        val cb = activeScanCallback ?: return
-        activeScanCallback = null
+    fun stopScan(ctx: Context) {
+        scanTimeoutJob?.cancel()
+        if (!hasBlePermissions(ctx)) return
         try {
-            adapter()?.bluetoothLeScanner?.stopScan(cb)
-        } catch (_: Exception) {
-        }
-        if (_connStatus.value == BleConnStatus.SCANNING) {
-            _connStatus.value = BleConnStatus.DISCONNECTED
+            getAdapter(ctx)?.bluetoothLeScanner?.stopScan(scanCallback)
+        } catch (_: Exception) {}
+        if (_status.value == BleStatus.SCANNING) {
+            _status.value = if (linkReady) BleStatus.CONNECTED else BleStatus.DISCONNECTED
         }
     }
 
-    /** Connects to a specific MAC address. Use autoConnect=true for passive background reconnect. */
-    fun connectToMac(mac: String, displayName: String? = null, autoConnect: Boolean = false) {
-        val bt = adapter()
-        if (bt == null || !bt.isEnabled) {
-            log("Bluetooth is OFF.")
+    fun connect(ctx: Context, address: String, displayName: String? = null) {
+        init(ctx)
+        if (!hasBlePermissions(ctx)) {
+            log("Grant Bluetooth permissions first")
             return
         }
-        stopScan()
-        try {
-            val device = bt.getRemoteDevice(mac)
-            prefs.lastDeviceMac = mac
-            prefs.userDisconnected = false
-            if (!displayName.isNullOrBlank()) prefs.lastDeviceName = displayName
+        val adapter = getAdapter(ctx)
+        if (adapter == null || !adapter.isEnabled) {
+            log("Bluetooth is OFF")
+            return
+        }
+        stopScan(ctx)
+        reconnectJob?.cancel()
+        closeGattInternal()
 
-            disconnectInternal(clearSaved = false, markUserDisconnected = false)
-            _connStatus.value = BleConnStatus.CONNECTING
-            _connectedName.value = displayName ?: prefs.lastDeviceName
-            log("${if (autoConnect) "Auto-reconnecting" else "Connecting"} to ${_connectedName.value}...")
+        KeychainPrefs.setUserDisconnected(ctx, false)
+        val dev = adapter.getRemoteDevice(address)
+        targetDevice = dev
+        val safeName = displayName ?: dev.name ?: "Keychain"
+        _connectedName.value = safeName
+        _status.value = BleStatus.CONNECTING
+        log("Connecting to $safeName...")
 
-            gatt = device.connectGatt(appCtx, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } catch (e: Exception) {
-            log("Connect failed: ${e.message}")
-            _connStatus.value = BleConnStatus.DISCONNECTED
+        gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            dev.connectGatt(ctx.applicationContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } else {
+            dev.connectGatt(ctx.applicationContext, false, gattCallback)
         }
     }
 
-    /** Automatically reconnects in the background ONLY if a device is saved and user didn't disconnect. */
-    fun autoReconnectIfSaved() {
-        if (!initialized || prefs.userDisconnected) return
-        if (_connStatus.value == BleConnStatus.CONNECTED ||
-            _connStatus.value == BleConnStatus.CONNECTING ||
-            _connStatus.value == BleConnStatus.PAIRING
-        ) return
-        val mac = prefs.lastDeviceMac ?: return
-        connectToMac(mac, prefs.lastDeviceName, autoConnect = true)
+    fun autoReconnectIfSaved(ctx: Context) {
+        init(ctx)
+        if (linkReady || _status.value == BleStatus.CONNECTING || _status.value == BleStatus.PAIRING) return
+        if (KeychainPrefs.isUserDisconnected(ctx)) return
+        if (!hasBlePermissions(ctx)) return
+        val mac = KeychainPrefs.getSavedMac(ctx) ?: return
+        val name = KeychainPrefs.getSavedName(ctx) ?: "Keychain"
+        connect(ctx, mac, name)
     }
 
-    /** Disconnects cleanly and stays disconnected until the user manually connects again. */
-    fun disconnect() {
-        disconnectInternal(clearSaved = false, markUserDisconnected = true)
-        _connStatus.value = BleConnStatus.DISCONNECTED
-        log("Disconnected (auto-reconnect paused).")
+    fun disconnect(userInitiated: Boolean = true) {
+        val ctx = appContext
+        if (ctx != null && userInitiated) {
+            KeychainPrefs.setUserDisconnected(ctx, true)
+        }
+        reconnectJob?.cancel()
+        closeGattInternal()
+        _status.value = BleStatus.DISCONNECTED
+        log(if (userInitiated) "Disconnected (manual)" else "Disconnected")
     }
 
-    /** Unpairs the keychain on both ESP32 and Android OS, clearing saved MAC & bond keys. */
-    fun forgetDevice() {
-        val savedMac = prefs.lastDeviceMac
-        val wasConnected = isConnected()
+    fun forgetDevice(ctx: Context) {
+        init(ctx)
+        val savedMac = targetDevice?.address ?: KeychainPrefs.getSavedMac(ctx)
         scope.launch {
-            if (wasConnected) {
+            if (linkReady) {
                 sendCmd("UNPAIR", withResponse = true)
                 delay(180)
             }
-            disconnectInternal(clearSaved = true, markUserDisconnected = true)
-            if (!savedMac.isNullOrBlank()) {
+            disconnect(userInitiated = true)
+            KeychainPrefs.clearDevice(ctx)
+            if (savedMac != null && hasBlePermissions(ctx)) {
                 try {
-                    val dev = adapter()?.getRemoteDevice(savedMac)
-                    if (dev != null && dev.bondState != BluetoothDevice.BOND_NONE) {
-                        val removeBond = dev.javaClass.getMethod("removeBond")
-                        removeBond.invoke(dev)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "OS removeBond skipped: ${e.message}")
-                }
+                    val dev = getAdapter(ctx)?.getRemoteDevice(savedMac)
+                    dev?.javaClass?.getMethod("removeBond")?.invoke(dev)
+                } catch (_: Exception) {}
             }
-            _connStatus.value = BleConnStatus.DISCONNECTED
             _connectedName.value = ""
-            log("Keychain forgotten & unpaired.")
+            log("Device forgotten & bond cleared")
         }
     }
 
-    private fun disconnectInternal(clearSaved: Boolean, markUserDisconnected: Boolean) {
-        if (clearSaved) prefs.lastDeviceMac = null
-        if (markUserDisconnected) prefs.userDisconnected = true
-        pendingWriteAck?.complete(false)
-        pendingWriteAck = null
-        cmdChar = null; stateChar = null; lyricsChar = null; notifyChar = null; canvasChar = null
-        try {
-            gatt?.disconnect()
-            gatt?.close()
-        } catch (_: Exception) {
-        }
+    private fun closeGattInternal() {
+        linkReady = false
+        writeAck?.complete(-1)
+        writeAck = null
+        cCmd = null; cState = null; cLyr = null; cNtf = null; cCan = null
+        try { gatt?.disconnect() } catch (_: Exception) {}
+        try { gatt?.close() } catch (_: Exception) {}
         gatt = null
     }
 
-    private fun enableStateNotifications(g: BluetoothGatt) {
-        val sc = stateChar ?: return
-        g.setCharacteristicNotification(sc, true)
-        val cccd = sc.getDescriptor(KeychainProtocol.CCCD_UUID)
-        if (cccd == null) {
-            finalizeConnectedSession(g)
-            return
-        }
-        val ok = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
-                    android.bluetooth.BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "CCCD write error: ${e.message}")
-            false
-        }
-        if (!ok && cccdRetryCount < 3) {
-            cccdRetryCount++
-            scope.launch {
-                delay(250L * cccdRetryCount)
-                if (gatt === g) enableStateNotifications(g)
+    private fun scheduleReconnect() {
+        val ctx = appContext ?: return
+        if (KeychainPrefs.isUserDisconnected(ctx)) return
+        val mac = KeychainPrefs.getSavedMac(ctx) ?: return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(2500)
+            if (!linkReady && !KeychainPrefs.isUserDisconnected(ctx)) {
+                autoReconnectIfSaved(ctx)
             }
         }
     }
 
-    private fun finalizeConnectedSession(g: BluetoothGatt) {
-        _connStatus.value = BleConnStatus.CONNECTED
-        val name = g.device?.name ?: prefs.lastDeviceName
-        _connectedName.value = name
-        prefs.lastDeviceName = name
-        log("Connected (Encrypted) to $name! Syncing state, clock & weather...")
-        scope.launch {
-            sendCmd("SYNC", withResponse = true)
-            delay(80)
-            syncTime()
-            syncWeather(prefs.weatherCity)
+    private fun enableStateNotifications(g: BluetoothGatt) {
+        val chr = cState ?: return
+        g.setCharacteristicNotification(chr, true)
+        val desc = chr.getDescriptor(KeychainProtocol.CCCD_UUID) ?: return
+        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeDescriptor(desc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            desc.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            g.writeDescriptor(desc)
+        }
+        if (!ok) {
+            log("Retrying BLE notify setup...")
+            scope.launch {
+                delay(350)
+                if (gatt == g && !linkReady) enableStateNotifications(g)
+            }
         }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                log("Link up! Negotiating 512B MTU...")
-                negotiatedMtu = 23
-                cccdRetryCount = 0
+                log("BLE link up, negotiating MTU...")
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 if (!g.requestMtu(512)) {
                     g.discoverServices()
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                pendingWriteAck?.complete(false)
-                cmdChar = null; stateChar = null; lyricsChar = null; notifyChar = null; canvasChar = null
-                val wasManual = prefs.userDisconnected
-                _connStatus.value = BleConnStatus.DISCONNECTED
-                try { g.close() } catch (_: Exception) {}
-                if (gatt === g) gatt = null
-
-                if (wasManual) {
-                    log("Disconnected.")
-                } else {
-                    if (status == GATT_INSUFFICIENT_AUTH || status == 133 || status == 22) {
-                        log("Link dropped (status=$status). If keychain was reset, tap Forget & re-pair.")
-                    } else {
-                        log("Disconnected (status=$status). Auto-reconnect armed.")
-                    }
-                    scope.launch {
-                        delay(1500)
-                        autoReconnectIfSaved()
-                    }
-                }
+            } else {
+                closeGattInternal()
+                _status.value = BleStatus.DISCONNECTED
+                log("BLE disconnected (status $status)")
+                scheduleReconnect()
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            negotiatedMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
-            log("MTU ready: $negotiatedMtu bytes")
             g.discoverServices()
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Service discovery failed ($status)")
+                disconnect(userInitiated = false)
                 return
             }
             val svc = g.getService(KeychainProtocol.SVC_UUID)
             if (svc == null) {
-                log("Keychain GATT service not found on device!")
+                log("Not a Keychain BLE device")
+                disconnect(userInitiated = true)
                 return
             }
-            cmdChar    = svc.getCharacteristic(KeychainProtocol.CMD_UUID)
-            stateChar  = svc.getCharacteristic(KeychainProtocol.STATE_UUID)
-            lyricsChar = svc.getCharacteristic(KeychainProtocol.LYRICS_UUID)
-            notifyChar = svc.getCharacteristic(KeychainProtocol.NOTIFY_UUID)
-            canvasChar = svc.getCharacteristic(KeychainProtocol.CANVAS_UUID)
+            cCmd   = svc.getCharacteristic(KeychainProtocol.CMD_UUID)
+            cState = svc.getCharacteristic(KeychainProtocol.STATE_UUID)
+            cLyr   = svc.getCharacteristic(KeychainProtocol.LYRICS_UUID)
+            cNtf   = svc.getCharacteristic(KeychainProtocol.NOTIFY_UUID)
+            cCan   = svc.getCharacteristic(KeychainProtocol.CANVAS_UUID)
 
-            when (g.device?.bondState) {
-                BluetoothDevice.BOND_BONDED -> {
-                    cccdRetryCount = 0
-                    enableStateNotifications(g)
-                }
-                BluetoothDevice.BOND_BONDING -> {
-                    _connStatus.value = BleConnStatus.PAIRING
-                    log("Waiting for 6-digit OLED PIN confirmation...")
-                }
-                else -> {
-                    _connStatus.value = BleConnStatus.PAIRING
-                    log("Starting encrypted pairing — check Keychain OLED for PIN")
-                    val started = try { g.device?.createBond() == true } catch (_: Exception) { false }
-                    if (!started) {
-                        // Fallback: attempting encrypted CCCD write triggers Android bonding automatically
-                        enableStateNotifications(g)
-                    }
-                }
+            val dev = g.device
+            if (dev.bondState == BluetoothDevice.BOND_NONE) {
+                _status.value = BleStatus.PAIRING
+                log("Pairing: enter 6-digit PIN shown on OLED")
+                dev.createBond()
+            } else if (dev.bondState == BluetoothDevice.BOND_BONDING) {
+                _status.value = BleStatus.PAIRING
+                log("Waiting for 6-digit OLED PIN...")
+            } else {
+                enableStateNotifications(g)
             }
         }
 
-        override fun onDescriptorWrite(
-            g: BluetoothGatt,
-            descriptor: BluetoothGattDescriptor,
-            status: Int
-        ) {
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (descriptor.uuid != KeychainProtocol.CCCD_UUID) return
-            when {
-                status == BluetoothGatt.GATT_SUCCESS -> {
-                    finalizeConnectedSession(g)
-                }
-                status == GATT_INSUFFICIENT_AUTH || status == GATT_INSUFFICIENT_ENC -> {
-                    _connStatus.value = BleConnStatus.PAIRING
-                    if (g.device?.bondState == BluetoothDevice.BOND_BONDED && cccdRetryCount < 3) {
-                        cccdRetryCount++
-                        scope.launch {
-                            delay(300L * cccdRetryCount)
-                            if (gatt === g) enableStateNotifications(g)
-                        }
-                    } else if (g.device?.bondState == BluetoothDevice.BOND_NONE) {
-                        try { g.device?.createBond() } catch (_: Exception) {}
-                    }
-                }
-                cccdRetryCount < 3 -> {
-                    cccdRetryCount++
-                    scope.launch {
-                        delay(300L * cccdRetryCount)
-                        if (gatt === g) enableStateNotifications(g)
-                    }
-                }
-                else -> {
-                    log("Notification setup failed (status=$status)")
-                }
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                linkReady = true
+                _status.value = BleStatus.CONNECTED
+                val dev = g.device
+                val ctx = appContext
+                val name = dev.name ?: _connectedName.value.ifBlank { "Keychain" }
+                _connectedName.value = name
+                if (ctx != null) KeychainPrefs.saveDevice(ctx, dev.address, name)
+                log("Encrypted BLE connected ($name)")
+                // Exact readiness trigger (replaces old fixed 250ms delay!)
+                sendCmd("SYNC", withResponse = true)
+                sendTimeSync()
+                onReadyListener?.invoke()
+            } else if (status == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION ||
+                status == BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION) {
+                _status.value = BleStatus.PAIRING
+                log("Enter 6-digit PIN shown on OLED...")
+                g.device.createBond()
+            } else {
+                log("Notify enable error ($status)")
             }
         }
 
@@ -486,17 +415,7 @@ object KeychainBleManager {
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            pendingWriteAck?.complete(status == BluetoothGatt.GATT_SUCCESS)
-        }
-
-        @Deprecated("Deprecated in API 33")
-        override fun onCharacteristicChanged(
-            g: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic
-        ) {
-            @Suppress("DEPRECATION")
-            val bytes = characteristic.value ?: return
-            handleIncomingState(String(bytes, Charsets.UTF_8))
+            writeAck?.complete(status)
         }
 
         override fun onCharacteristicChanged(
@@ -504,341 +423,187 @@ object KeychainBleManager {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            handleIncomingState(String(value, Charsets.UTF_8))
+            if (characteristic.uuid == KeychainProtocol.STATE_UUID) {
+                val line = value.toString(Charsets.UTF_8)
+                _state.value = KeychainProtocol.parseStateLine(line, _state.value)
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+                characteristic.uuid == KeychainProtocol.STATE_UUID) {
+                val bytes = characteristic.value ?: return
+                val line = bytes.toString(Charsets.UTF_8)
+                _state.value = KeychainProtocol.parseStateLine(line, _state.value)
+            }
         }
     }
 
-    private fun startWriteWorker() {
+    // Serialized write pump with up to 3 automatic retries on BLE hiccups!
+    private fun startWritePump() {
         scope.launch {
             for (op in writeChannel) {
+                if (!linkReady) continue
+                val g = gatt ?: continue
+                val chr = when (op.charUuid) {
+                    KeychainProtocol.CMD_UUID -> cCmd
+                    KeychainProtocol.LYRICS_UUID -> cLyr
+                    KeychainProtocol.NOTIFY_UUID -> cNtf
+                    KeychainProtocol.CANVAS_UUID -> cCan
+                    else -> null
+                } ?: continue
+
+                val wType = if (op.withResponse) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                }
+
+                var sentOk = false
                 for (attempt in 1..3) {
-                    val g = gatt ?: break
-                    val chr = when (op.charUuid) {
-                        KeychainProtocol.CMD_UUID -> cmdChar
-                        KeychainProtocol.LYRICS_UUID -> lyricsChar
-                        KeychainProtocol.NOTIFY_UUID -> notifyChar
-                        KeychainProtocol.CANVAS_UUID -> canvasChar
-                        else -> null
-                    } ?: break
-
-                    val ack = CompletableDeferred<Boolean>()
-                    pendingWriteAck = ack
-
-                    val writeType = if (op.withResponse) {
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    } else {
-                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    }
+                    if (!linkReady || gatt != g) break
+                    val ack = CompletableDeferred<Int>()
+                    writeAck = ack
 
                     val started = try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            g.writeCharacteristic(chr, op.payload, writeType) ==
-                                android.bluetooth.BluetoothStatusCodes.SUCCESS
+                            g.writeCharacteristic(chr, op.payload, wType) == BluetoothStatusCodes.SUCCESS
                         } else {
                             @Suppress("DEPRECATION")
-                            chr.writeType = writeType
+                            chr.writeType = wType
                             @Suppress("DEPRECATION")
                             chr.value = op.payload
                             @Suppress("DEPRECATION")
                             g.writeCharacteristic(chr)
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Write exception (try $attempt): ${e.message}")
+                    } catch (_: Exception) {
                         false
                     }
 
-                    val succeeded = if (!started) {
-                        false
-                    } else if (op.withResponse) {
-                        withTimeoutOrNull(500) { ack.await() } == true
-                    } else {
-                        // For fast WRITE_NO_RESPONSE strokes, only retry if stack explicitly reports failure
-                        withTimeoutOrNull(100) { ack.await() } != false
+                    if (!started) {
+                        writeAck = null
+                        delay(attempt * 45L)
+                        continue
                     }
-                    pendingWriteAck = null
 
-                    if (succeeded) break
-                    if (attempt < 3) delay(25L * attempt)
-                    else Log.w(TAG, "BLE write dropped after 3 attempts (${op.charUuid})")
+                    val st = withTimeoutOrNull(if (op.withResponse) 1200L else 300L) { ack.await() }
+                    writeAck = null
+                    if (st == BluetoothGatt.GATT_SUCCESS || (!op.withResponse && st == null)) {
+                        sentOk = true
+                        break
+                    }
+                    delay(attempt * 50L)
                 }
+
+                if (!sentOk && op.withResponse) {
+                    log("BLE packet retry exhausted")
+                }
+                if (!op.withResponse) delay(10)
             }
         }
     }
 
-    private fun enqueueWrite(uuid: UUID, payload: ByteArray, withResponse: Boolean = true) {
-        if (!isConnected()) return
-        writeChannel.trySend(WriteOp(uuid, payload, withResponse))
+    private fun enqueue(uuid: java.util.UUID, bytes: ByteArray, withResponse: Boolean) {
+        if (!linkReady) return
+        writeChannel.trySend(BleWriteOp(uuid, bytes, withResponse))
     }
 
-    // -------------------------------------------------------------------------
-    //  High-Level Commands Matching `keychain_ble.ino`
-    // -------------------------------------------------------------------------
-
-    fun sendCmd(cmd: String, withResponse: Boolean = true) {
-        enqueueWrite(KeychainProtocol.CMD_UUID, cmd.toByteArray(Charsets.UTF_8), withResponse)
+    fun sendCmd(cmd: String, withResponse: Boolean = false) {
+        enqueue(KeychainProtocol.CMD_UUID, cmd.toByteArray(Charsets.UTF_8), withResponse)
     }
 
-    /** Fast unacknowledged write for live drawing strokes (followed by full frame on lift). */
-    fun sendStroke(cmd: String) {
-        enqueueWrite(KeychainProtocol.CMD_UUID, cmd.toByteArray(Charsets.UTF_8), withResponse = false)
+    fun sendTimeSync(use24Override: Int = -1) {
+        val epochSec = System.currentTimeMillis() / 1000L
+        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        sendCmd("TIME,$epochSec,$tzMin,$use24Override", withResponse = true)
     }
 
-    fun sendPrefs(tzMin: Int, use24: Boolean, nightFrom: Int, nightTo: Int, scrollSpeed: Int, city: String) {
-        prefs.use24Hour = use24
-        val cleanCity = KeychainProtocol.toOledAscii(city, 24, fallbackOnEmpty = "BLR")
-        sendCmd("CF,$tzMin,${if (use24) 1 else 0},$nightFrom,$nightTo,$scrollSpeed|$cleanCity")
-    }
-
-    fun syncTime() {
-        val epoch = System.currentTimeMillis() / 1000L
-        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000L
-        val h24 = if (prefs.use24Hour) 1 else 0
-        sendCmd("TIME,$epoch,$tzMin,$h24")
-    }
-
-    fun syncWeather(cityQuery: String) {
-        val q = cityQuery.trim().ifBlank { "Bengaluru" }
-        prefs.weatherCity = q
-        scope.launch {
-            try {
-                val enc = URLEncoder.encode(q, "UTF-8")
-                val geoJson = httpGet("https://geocoding-api.open-meteo.com/v1/search?name=$enc&count=1")
-                val results = JSONObject(geoJson).optJSONArray("results")
-                if (results == null || results.length() == 0) {
-                    log("Weather: city '$q' not found")
-                    return@launch
-                }
-                val loc = results.getJSONObject(0)
-                val lat = loc.getDouble("latitude")
-                val lon = loc.getDouble("longitude")
-                val cityName = KeychainProtocol.toOledAscii(loc.optString("name", q), 14, fallbackOnEmpty = "LOC")
-
-                val wxJson = httpGet(
-                    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code"
-                )
-                val cur = JSONObject(wxJson).getJSONObject("current")
-                val temp = cur.getDouble("temperature_2m")
-                val feels = cur.getDouble("apparent_temperature")
-                val hum = cur.getInt("relative_humidity_2m")
-                val owmCode = KeychainProtocol.wmoToOwm(cur.getInt("weather_code"))
-
-                val cmd = String.format(
-                    Locale.US,
-                    "WX,%.1f,%.1f,%d,%d|%s",
-                    temp, feels, hum, owmCode, cityName
-                )
-                sendCmd(cmd)
-                log("Weather synced: $cityName ${temp.toInt()}°C")
-            } catch (e: Exception) {
-                log("Weather sync error: ${e.message}")
-            }
-        }
-    }
-
-    /** Stage 1 instant song metadata + exact millisecond playback lock (<25ms). */
-    fun pushMediaState(
-        playState: Int, // 0=stop, 1=play, 2=pause
+    fun sendMedia(
+        playState: Int,
         posMs: Long,
         durMs: Long,
         expectLyrics: Boolean,
         title: String,
         artist: String
     ) {
-        val t = if (playState == 0) "" else KeychainProtocol.toOledAscii(title, 80, fallbackOnEmpty = "[Track]")
-        val a = if (playState == 0) "" else KeychainProtocol.toOledAscii(artist, 50)
-        val safeDur = if (durMs < 10_000L) 180_000L else durMs
+        val safeTit = KeychainProtocol.toOledAscii(title, "Track").replace("|", "/").take(76)
+        val safeArt = KeychainProtocol.toOledAscii(artist, "").replace("|", "/").take(54)
+        val safeDur = durMs.coerceAtLeast(15_000L)
         val safePos = posMs.coerceAtLeast(0L)
-        val cmd = "MEDIA,$playState,$safePos,$safeDur,${if (expectLyrics) 1 else 0}|$t|$a"
+        val cmd = "MEDIA,$playState,$safePos,$safeDur,${if (expectLyrics) 1 else 0}|$safeTit|$safeArt"
         sendCmd(cmd, withResponse = true)
     }
 
-    /** Stage 2 chunked LRC upload matching `LyricsCharCB` with link-layer ACK + retries. */
-    fun pushLyricsChunked(lrcText: String, synced: Boolean) {
-        val clean = KeychainProtocol.sanitizeLrc(lrcText)
+    fun sendLyrics(lrcText: String, synced: Boolean) {
+        val clean = KeychainProtocol.toOledAscii(lrcText, preserveNewlines = true)
         val raw = clean.toByteArray(Charsets.UTF_8)
         if (raw.isEmpty()) {
-            enqueueWrite(KeychainProtocol.LYRICS_UUID, byteArrayOf(0x00), withResponse = true)
+            clearLyrics()
             return
         }
-        val maxChunk = (negotiatedMtu - 6).coerceIn(18, 220)
-        var offset = 0
+        val chunkSz = 156
+        var off = 0
         var first = true
-        while (offset < raw.size) {
-            val end = (offset + maxChunk).coerceAtMost(raw.size)
-            val sliceLen = end - offset
-            val isLast = end >= raw.size
-
+        while (off < raw.size) {
+            val end = min(off + chunkSz, raw.size)
+            val slice = raw.copyOfRange(off, end)
+            off = end
+            val isLast = off >= raw.size
             if (first) {
-                val pkt = ByteArray(2 + sliceLen)
+                val pkt = ByteArray(2 + slice.size)
                 pkt[0] = 0x01
                 pkt[1] = if (synced) 1 else 0
-                System.arraycopy(raw, offset, pkt, 2, sliceLen)
-                enqueueWrite(KeychainProtocol.LYRICS_UUID, pkt, withResponse = true)
+                System.arraycopy(slice, 0, pkt, 2, slice.size)
+                enqueue(KeychainProtocol.LYRICS_UUID, pkt, withResponse = true)
                 first = false
                 if (isLast) {
-                    enqueueWrite(KeychainProtocol.LYRICS_UUID, byteArrayOf(0x03), withResponse = true)
+                    enqueue(KeychainProtocol.LYRICS_UUID, byteArrayOf(0x03), withResponse = true)
                 }
             } else {
-                val pkt = ByteArray(1 + sliceLen)
+                val pkt = ByteArray(1 + slice.size)
                 pkt[0] = if (isLast) 0x03 else 0x02
-                System.arraycopy(raw, offset, pkt, 1, sliceLen)
-                enqueueWrite(KeychainProtocol.LYRICS_UUID, pkt, withResponse = true)
+                System.arraycopy(slice, 0, pkt, 1, slice.size)
+                enqueue(KeychainProtocol.LYRICS_UUID, pkt, withResponse = true)
             }
-            offset = end
         }
     }
 
     fun clearLyrics() {
-        enqueueWrite(KeychainProtocol.LYRICS_UUID, byteArrayOf(0x00), withResponse = true)
+        enqueue(KeychainProtocol.LYRICS_UUID, byteArrayOf(0x00), withResponse = true)
     }
 
-    fun pushNotification(app: String, title: String, msg: String, sec: Int = 12, pin: Boolean = false) {
-        val a = KeychainProtocol.jsonEscape(KeychainProtocol.toOledAscii(app, 16, fallbackOnEmpty = "ALERT"))
-        val t = KeychainProtocol.jsonEscape(KeychainProtocol.toOledAscii(title, 34, fallbackOnEmpty = a))
-        val m = KeychainProtocol.jsonEscape(KeychainProtocol.toOledAscii(msg, 110))
-        val json = """{"app":"$a","title":"$t","msg":"$m","sec":$sec,"pin":$pin}"""
-        enqueueWrite(KeychainProtocol.NOTIFY_UUID, json.toByteArray(Charsets.UTF_8), withResponse = true)
+    fun sendNotificationJson(json: String) {
+        enqueue(KeychainProtocol.NOTIFY_UUID, json.toByteArray(Charsets.UTF_8), withResponse = true)
     }
 
-    fun dismissNotification() {
-        enqueueWrite(KeychainProtocol.NOTIFY_UUID, "CLEAR".toByteArray(Charsets.UTF_8), withResponse = true)
+    fun clearNotification() {
+        enqueue(KeychainProtocol.NOTIFY_UUID, "CLEAR".toByteArray(Charsets.UTF_8), withResponse = true)
     }
 
-    /** Sends a full 128x64 monochrome bitmap (1024 bytes) in 8x128B acknowledged packets. */
-    fun pushCanvasFrame(raw1024: ByteArray) {
-        if (raw1024.size != 1024) return
-        for (chunkIdx in 0 until 8) {
+    fun notifyCanvasChanged() {
+        _canvasVersion.value = _canvasVersion.value + 1
+    }
+
+    fun clearLocalCanvas(pushToBle: Boolean = true) {
+        canvasPixels.fill(false)
+        notifyCanvasChanged()
+        if (pushToBle) sendCmd("CLR", withResponse = true)
+    }
+
+    fun pushFullCanvas() {
+        val packed = ByteArray(1024)
+        for (i in 0 until 8192) {
+            if (canvasPixels[i]) {
+                packed[i shr 3] = (packed[i shr 3].toInt() or (128 shr (i and 7))).toByte()
+            }
+        }
+        for (chunk in 0 until 8) {
             val pkt = ByteArray(129)
-            pkt[0] = chunkIdx.toByte()
-            System.arraycopy(raw1024, chunkIdx * 128, pkt, 1, 128)
-            enqueueWrite(KeychainProtocol.CANVAS_UUID, pkt, withResponse = true)
-        }
-    }
-
-    fun pushCurrentCanvasPixels() {
-        val raw = ByteArray(1024)
-        for (n in 0 until 8192) {
-            if (canvasPixels[n]) {
-                raw[n shr 3] = (raw[n shr 3].toInt() or (0x80 shr (n and 7))).toByte()
-            }
-        }
-        pushCanvasFrame(raw)
-    }
-
-    // -------------------------------------------------------------------------
-    //  Incoming State / Telemetry Parser
-    // -------------------------------------------------------------------------
-
-    private fun handleIncomingState(line: String) {
-        if (line.isBlank()) return
-        val p = line.split(",")
-        when (p[0]) {
-            "N" -> {
-                val names = line.drop(2).split("|").filter { it.isNotBlank() }
-                _state.update { it.copy(faces = names) }
-            }
-            "S" -> {
-                if (p.size >= 18) {
-                    _state.update {
-                        it.copy(
-                            faceL = p[1].toIntOrNull() ?: it.faceL,
-                            faceR = p[2].toIntOrNull() ?: it.faceR,
-                            drawMode = p[3] == "1",
-                            shuffleOn = p[4] == "1",
-                            shuffleMask = p[5].toIntOrNull() ?: it.shuffleMask,
-                            invFace = p[6] == "1",
-                            invDraw = p[7] == "1",
-                            brightness = p[8].toIntOrNull() ?: it.brightness,
-                            stayOnMusic = p[9] == "1",
-                            lyricOffsetTenths = p[10].toIntOrNull() ?: it.lyricOffsetTenths,
-                            modeL = p[11].toIntOrNull() ?: it.modeL,
-                            modeR = p[12].toIntOrNull() ?: it.modeR,
-                            mirrorRight = p[13] == "1",
-                            burnShift = p[14] == "1",
-                            nightDim = p[15] == "1",
-                            nightNow = p[16] == "1",
-                            lyricAnim = p[17].toIntOrNull() ?: it.lyricAnim,
-                            deviceName = p.drop(18).joinToString(",")
-                        )
-                    }
-                }
-            }
-            "P" -> {
-                if (p.size >= 3) {
-                    _state.update {
-                        it.copy(
-                            ecoMode = p[1] == "1",
-                            idleOffMin = p[2].toIntOrNull() ?: it.idleOffMin
-                        )
-                    }
-                }
-            }
-            "C" -> {
-                val pipeIdx = line.indexOf('|')
-                val head = (if (pipeIdx > 0) line.substring(0, pipeIdx) else line).split(",")
-                val ct = if (pipeIdx > 0) line.substring(pipeIdx + 1) else _state.value.city
-                val h24 = head.getOrNull(2) == "1"
-                prefs.use24Hour = h24
-                _state.update {
-                    it.copy(
-                        tzMin = head.getOrNull(1)?.toIntOrNull() ?: it.tzMin,
-                        use24 = h24,
-                        nightFrom = head.getOrNull(3)?.toIntOrNull() ?: it.nightFrom,
-                        nightTo = head.getOrNull(4)?.toIntOrNull() ?: it.nightTo,
-                        scrollSpeed = head.getOrNull(5)?.toIntOrNull() ?: it.scrollSpeed,
-                        city = ct
-                    )
-                }
-            }
-            "T" -> {
-                if (p.size >= 9) {
-                    val rest = p.drop(8).joinToString(",").split("|")
-                    _telemetry.value = TelemetryState(
-                        playing = p[1] == "1",
-                        paused = p[2] == "1",
-                        hasLyrics = p[3] == "1",
-                        hasSyncedLyrics = p[4] == "1",
-                        tempC = p[5].toFloatOrNull() ?: 0f,
-                        humidity = p[6].toIntOrNull() ?: -1,
-                        weatherCode = p[7].toIntOrNull() ?: 800,
-                        title = rest.getOrNull(0) ?: "Idle",
-                        artist = rest.getOrNull(1) ?: "",
-                        activeLyric = rest.getOrNull(2)?.removePrefix("~ ") ?: ""
-                    )
-                }
-            }
-            "K" -> {
-                if (p.size >= 7) {
-                    _tools.value = ToolTelemetry(
-                        swRunning = p[1] == "1",
-                        swMs = p[2].toLongOrNull() ?: 0L,
-                        tmRunning = p[3] == "1",
-                        tmLeftMs = p[4].toLongOrNull() ?: 0L,
-                        tmDurMs = p[5].toLongOrNull() ?: 300_000L,
-                        ringing = p[6] == "1"
-                    )
-                }
-            }
-        }
-    }
-
-    internal fun httpGet(urlStr: String, timeoutMs: Int = 7000): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("User-Agent", "KeychainStudio-Android/1.1 (sac.builds)")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw RuntimeException("HTTP $code")
-            return body
-        } finally {
-            conn.disconnect()
+            pkt[0] = chunk.toByte()
+            System.arraycopy(packed, chunk * 128, pkt, 1, 128)
+            enqueue(KeychainProtocol.CANVAS_UUID, pkt, withResponse = true)
         }
     }
 }

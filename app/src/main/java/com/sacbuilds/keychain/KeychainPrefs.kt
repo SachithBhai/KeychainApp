@@ -2,112 +2,119 @@ package com.sacbuilds.keychain
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.io.File
-import java.security.MessageDigest
 
-/**
- * Stores paired device info, allowed notification apps, OTP guard, weather city,
- * and an offline disk cache for LRCLIB lyrics (enables 0ms repeat-song lyrics).
- */
-class KeychainPrefs(context: Context) {
-    private val appCtx = context.applicationContext
-    private val prefs: SharedPreferences =
-        appCtx.getSharedPreferences("keychain_studio_prefs", Context.MODE_PRIVATE)
-    private val cacheDir = File(appCtx.filesDir, "lyrics_cache").apply { mkdirs() }
+object KeychainPrefs {
+    private const val PREF_NAME = "keychain_studio_prefs"
+    private const val LYRIC_CACHE_PREF = "keychain_lyric_cache_v2"
 
-    companion object {
-        // SMS is intentionally OFF by default to keep bank OTPs private; users can opt in under Alerts.
-        private val DEFAULT_ALLOWED_APPS = setOf(
-            "com.whatsapp",
-            "com.whatsapp.w4b",
-            "com.instagram.android",
-            "com.google.android.gm",
-            "com.google.android.calendar",
-            "com.google.android.apps.tasks",
-            "org.telegram.messenger",
-            "com.discord",
-            "com.android.dialer",
-            "com.google.android.dialer"
-        )
+    // SMS is deliberately OFF by default so bank OTPs never leak on screen
+    val DEFAULT_ALLOWED_APPS = setOf(
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "com.instagram.android",
+        "com.google.android.gm",
+        "com.google.android.calendar",
+        "com.google.android.apps.tasks",
+        "com.discord",
+        "org.telegram.messenger"
+    )
+
+    val KNOWN_APPS = listOf(
+        "com.whatsapp" to "WhatsApp",
+        "com.whatsapp.w4b" to "WhatsApp Business",
+        "com.instagram.android" to "Instagram",
+        "com.google.android.gm" to "Gmail",
+        "com.google.android.calendar" to "Google Calendar",
+        "com.google.android.apps.tasks" to "Google Tasks",
+        "com.discord" to "Discord",
+        "org.telegram.messenger" to "Telegram",
+        "com.google.android.apps.messaging" to "Messages (SMS)",
+        "com.google.android.dialer" to "Phone Calls",
+        "com.snapchat.android" to "Snapchat",
+        "com.twitter.android" to "X / Twitter",
+        "com.google.android.keep" to "Google Keep",
+        "com.Slack" to "Slack"
+    )
+
+    private fun prefs(ctx: Context): SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    private fun lyricCache(ctx: Context): SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(LYRIC_CACHE_PREF, Context.MODE_PRIVATE)
+
+    fun getSavedMac(ctx: Context): String? = prefs(ctx).getString("saved_mac", null)
+    fun getSavedName(ctx: Context): String? = prefs(ctx).getString("saved_name", null)
+
+    fun saveDevice(ctx: Context, mac: String, name: String) {
+        prefs(ctx).edit()
+            .putString("saved_mac", mac)
+            .putString("saved_name", name)
+            .putBoolean("user_disconnected", false)
+            .apply()
     }
 
-    var lastDeviceMac: String?
-        get() = prefs.getString("last_mac", null)
-        set(value) = prefs.edit().putString("last_mac", value).apply()
-
-    var lastDeviceName: String
-        get() = prefs.getString("last_name", "Keychain") ?: "Keychain"
-        set(value) = prefs.edit().putString("last_name", value).apply()
-
-    var userDisconnected: Boolean
-        get() = prefs.getBoolean("user_disconnected", false)
-        set(value) = prefs.edit().putBoolean("user_disconnected", value).apply()
-
-    var weatherCity: String
-        get() = prefs.getString("weather_city", "Bengaluru") ?: "Bengaluru"
-        set(value) = prefs.edit().putString("weather_city", value).apply()
-
-    var quietWhenScreenOn: Boolean
-        get() = prefs.getBoolean("quiet_screen_on", false)
-        set(value) = prefs.edit().putBoolean("quiet_screen_on", value).apply()
-
-    var blockOtpAlerts: Boolean
-        get() = prefs.getBoolean("block_otp_alerts", true)
-        set(value) = prefs.edit().putBoolean("block_otp_alerts", value).apply()
-
-    var use24Hour: Boolean
-        get() = prefs.getBoolean("use_24h", false)
-        set(value) = prefs.edit().putBoolean("use_24h", value).apply()
-
-    fun getAllowedPackages(): Set<String> {
-        return prefs.getStringSet("allowed_pkgs", null) ?: DEFAULT_ALLOWED_APPS
+    fun clearDevice(ctx: Context) {
+        prefs(ctx).edit()
+            .remove("saved_mac")
+            .remove("saved_name")
+            .putBoolean("user_disconnected", true)
+            .apply()
     }
 
-    fun isPackageAllowed(pkg: String): Boolean = getAllowedPackages().contains(pkg)
-
-    fun setPackageAllowed(pkg: String, allowed: Boolean) {
-        val updated = getAllowedPackages().toMutableSet()
-        if (allowed) updated.add(pkg) else updated.remove(pkg)
-        prefs.edit().putStringSet("allowed_pkgs", updated).apply()
+    fun isUserDisconnected(ctx: Context): Boolean = prefs(ctx).getBoolean("user_disconnected", false)
+    fun setUserDisconnected(ctx: Context, v: Boolean) {
+        prefs(ctx).edit().putBoolean("user_disconnected", v).apply()
     }
 
-    private fun lyricCacheFile(artist: String, title: String): File {
-        val key = "${artist.lowercase().trim()}|${title.lowercase().trim()}"
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest(key.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-            .take(24)
-        return File(cacheDir, "$hash.lrc")
+    fun getAllowedApps(ctx: Context): Set<String> {
+        val stored = prefs(ctx).getStringSet("allowed_apps", null)
+        return stored?.toSet() ?: DEFAULT_ALLOWED_APPS
     }
 
-    fun getCachedLyrics(artist: String, title: String): LyricResult? {
-        return try {
-            val f = lyricCacheFile(artist, title)
-            if (!f.exists()) return null
-            val lines = f.readLines()
-            if (lines.size < 2) return null
-            val meta = lines[0].split(",")
-            val synced = meta.getOrNull(0) == "1"
-            val durMs = meta.getOrNull(1)?.toLongOrNull() ?: 180_000L
-            val body = lines.drop(1).joinToString("\n")
-            if (body.isBlank()) null else LyricResult(body, synced, durMs, fromCache = true)
-        } catch (_: Exception) {
-            null
+    fun setAppAllowed(ctx: Context, pkg: String, allowed: Boolean) {
+        val next = getAllowedApps(ctx).toMutableSet()
+        if (allowed) next.add(pkg) else next.remove(pkg)
+        prefs(ctx).edit().putStringSet("allowed_apps", next).apply()
+    }
+
+    fun isOtpGuardEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("otp_guard", true)
+    fun setOtpGuardEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("otp_guard", enabled).apply()
+    }
+
+    fun isQuietWhenScreenOn(ctx: Context): Boolean = prefs(ctx).getBoolean("quiet_screen_on", false)
+    fun setQuietWhenScreenOn(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("quiet_screen_on", enabled).apply()
+    }
+
+    fun getWeatherCity(ctx: Context): String = prefs(ctx).getString("weather_city", "Bengaluru") ?: "Bengaluru"
+    fun setWeatherCity(ctx: Context, city: String) {
+        prefs(ctx).edit().putString("weather_city", city.trim().ifEmpty { "Bengaluru" }).apply()
+    }
+
+    fun getLyricLangMode(ctx: Context): LyricLangMode =
+        LyricLangMode.fromCode(prefs(ctx).getString("lyric_lang_mode", LyricLangMode.TRANSLATE_EN.code))
+
+    fun setLyricLangMode(ctx: Context, mode: LyricLangMode) {
+        prefs(ctx).edit().putString("lyric_lang_mode", mode.code).apply()
+    }
+
+    // Offline lyric cache keyed by mode + artist + title
+    fun getCachedLyrics(ctx: Context, mode: LyricLangMode, artist: String, title: String): Pair<Boolean, String>? {
+        val key = "${mode.code}|${artist.lowercase().trim()}|${title.lowercase().trim()}"
+        val raw = lyricCache(ctx).getString(key, null) ?: return null
+        if (raw.length < 2) return null
+        val synced = raw[0] == '1'
+        return synced to raw.substring(2)
+    }
+
+    fun putCachedLyrics(ctx: Context, mode: LyricLangMode, artist: String, title: String, synced: Boolean, lrc: String) {
+        val sp = lyricCache(ctx)
+        if (sp.all.size > 120) {
+            sp.edit().clear().apply()
         }
-    }
-
-    fun saveCachedLyrics(artist: String, title: String, text: String, synced: Boolean, durMs: Long) {
-        try {
-            val f = lyricCacheFile(artist, title)
-            f.writeText("${if (synced) 1 else 0},$durMs\n$text")
-        } catch (_: Exception) {
-        }
-    }
-
-    fun clearLyricsCache(): Int {
-        val files = cacheDir.listFiles() ?: return 0
-        var count = 0
-        files.forEach { if (it.delete()) count++ }
-        return count
+        val key = "${mode.code}|${artist.lowercase().trim()}|${title.lowercase().trim()}"
+        val payload = (if (synced) "1|" else "0|") + lrc
+        sp.edit().putString(key, payload).apply()
     }
 }
