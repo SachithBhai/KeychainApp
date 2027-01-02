@@ -192,17 +192,17 @@ import kotlin.math.sin
 // =============================================================================
 //  Calm Pastel Liquid Glass Design Tokens
 // =============================================================================
-private val BgDeep = Color(0xFF06070B)
-private val GlassSurface = Color(0x16FFFFFF)
+private val BgDeep = Color(0xFF000000)
+private val GlassSurface = Color(0xFF141416)
 private val GlassBorderTop = Color(0x36FFFFFF)
 private val GlassBorderBottom = Color(0x12FFFFFF)
 private val AccentWhite = Color(0xFFF4F6FB)
-private val AccentPastel = Color(0xFFB4C5FF)      // Soft pastel periwinkle
+private val AccentPastel = Color(0xFFE8323A)      // Soft pastel periwinkle
 private val AccentConnected = Color(0xFF8BE2B0)   // Calm pastel mint
-private val AccentDestructive = Color(0xFFF2A6B3) // Soft pastel rose
+private val AccentDestructive = Color(0xFFFFFFFF) // Soft pastel rose
 private val TextPrimary = Color(0xFFF4F6FB)
-private val TextSecondary = Color(0xFFB6BECE)
-private val TextMuted = Color(0xFF7D869B)
+private val TextSecondary = Color(0xFFC4C4C4)
+private val TextMuted = Color(0xFF8A8A8A)
 
 class MainActivity : ComponentActivity() {
     private val permLauncher = registerForActivityResult(
@@ -226,8 +226,8 @@ class MainActivity : ComponentActivity() {
                 colorScheme = darkColorScheme(
                     primary = AccentPastel,
                     background = BgDeep,
-                    surface = Color(0xFF10131C),
-                    onPrimary = Color(0xFF0A0D16),
+                    surface = Color(0xFF141416),
+                    onPrimary = Color(0xFFFFFFFF),
                     onBackground = TextPrimary,
                     onSurface = TextPrimary
                 )
@@ -491,7 +491,7 @@ private fun LiquidGlassBackdrop() {
         val c2 = Offset(w * (0.84f + 0.12f * sin(p2)), h * (0.44f + 0.10f * cos(p2)))
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFC8B6FF).copy(alpha = 0.14f), Color.Transparent),
+                colors = listOf(Color(0xFFFF6A6F).copy(alpha = 0.14f), Color.Transparent),
                 center = c2,
                 radius = w * 0.65f
             ),
@@ -713,7 +713,7 @@ private fun GlassActionButton(
     }
     val fg = when {
         destructive -> AccentDestructive
-        primary -> Color(0xFF0A0D16)
+        primary -> Color(0xFFFFFFFF)
         else -> TextPrimary
     }
 
@@ -802,7 +802,7 @@ private fun GlassSegmentedControl(
                 ) {
                     Text(
                         text = label,
-                        color = if (active) Color(0xFF0A0D16) else TextSecondary,
+                        color = if (active) Color(0xFFFFFFFF) else TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
@@ -819,16 +819,23 @@ private fun GlassSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    leading: ImageBitmap? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
-            .padding(vertical = 4.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF141416))
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        if (leading != null) {
+            Image(bitmap = leading, contentDescription = null, modifier = Modifier.size(32.dp))
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
@@ -840,7 +847,7 @@ private fun GlassSwitchRow(
             enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF0A0D16),
+                checkedThumbColor = Color(0xFFFFFFFF),
                 checkedTrackColor = AccentPastel,
                 uncheckedThumbColor = Color(0xFFA0A6B8),
                 uncheckedTrackColor = Color(0x24FFFFFF),
@@ -905,7 +912,7 @@ private fun FloatingGlassDock(
             .fillMaxWidth()
             .height(66.dp)
             .clip(dockShape)
-            .background(Color(0xD80D1018))
+            .background(Color(0xFF0E0E10))
             .border(
                 1.dp,
                 Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x14FFFFFF))),
@@ -1313,7 +1320,7 @@ private fun HomeTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x16FFFFFF))
+                    .background(Color(0xFF141416))
                     .border(1.dp, AccentPastel.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1439,6 +1446,7 @@ private fun HomeTab(
             Spacer(Modifier.height(14.dp))
             val offsetSec = kState.lyricOffsetDeci / 10.0
             val offsetLabel = String.format(Locale.US, "%+.1fs", offsetSec)
+            if (kState.trackTitle != "Nothing Playing") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1491,6 +1499,7 @@ private fun HomeTab(
                     KeychainCompanionService.refreshLyricsNow()
                 }
             )
+            }
         }
 
         // Open Quick Actions (Frameless)
@@ -1716,7 +1725,7 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                             animTick = animTick,
                             modifier = Modifier.fillMaxSize()
                         )
-                        if (kState.shuffleOn || editShufflePool) {
+                        if (editShufflePool) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -1732,7 +1741,7 @@ private fun FacesTab(kState: KeychainState, isConnected: Boolean) {
                                     Icon(
                                         Icons.Rounded.Check,
                                         contentDescription = "Included in shuffle",
-                                        tint = Color(0xFF0A0D16),
+                                        tint = Color(0xFFFFFFFF),
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -1788,6 +1797,7 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
 
     // 0=Brush, 1=Eraser, 2=Fill, 3=Line, 4=Rect, 5=Circle
     var toolIdx by remember { mutableStateOf(0) }
+    var showShapes by remember { mutableStateOf(false) }
     var filledShape by remember { mutableStateOf(false) }
     var mirrorX by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(false) }
@@ -1960,7 +1970,7 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                     }
 
                     if (showGrid) {
-                        val gridCol = Color(0x22B4C5FF)
+                        val gridCol = Color(0x44E8323A)
                         for (gx in 8 until 128 step 8) {
                             drawLine(gridCol, Offset(gx * pxW, 0f), Offset(gx * pxW, size.height), strokeWidth = 1f)
                         }
@@ -2011,20 +2021,23 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
 
             // 12-Tool Grid
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                toolItems.chunked(3).forEach { rowTools ->
+                val shapesName = if (toolIdx >= 3) toolItems[toolIdx].second.first else "Shapes"
+                val visible = toolItems.take(3) + (12 to (shapesName to Icons.Rounded.CropSquare)) +
+                    (if (showShapes) toolItems.drop(3) else emptyList())
+                visible.chunked(3).forEach { rowTools ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         rowTools.forEach { (id, pair) ->
                             val (lbl, ico) = pair
-                            val active = toolIdx == id
+                            val active = toolIdx == id || (id == 12 && toolIdx >= 3)
                             val shape = RoundedCornerShape(999.dp)
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 44.dp)
                                     .clip(shape)
-                                    .background(if (active) AccentPastel else Color(0x16FFFFFF))
+                                    .background(if (active) AccentPastel else Color(0xFF141416))
                                     .border(1.dp, if (active) AccentPastel else Color(0x26FFFFFF), shape)
-                                    .clickable { toolIdx = id }
+                                    .clickable { if (id == 12) showShapes = !showShapes else toolIdx = id }
                                     .padding(horizontal = 10.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
@@ -2032,13 +2045,13 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                                 Icon(
                                     ico,
                                     contentDescription = lbl,
-                                    tint = if (active) Color(0xFF0A0D16) else TextSecondary,
+                                    tint = if (active) Color(0xFFFFFFFF) else TextSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     lbl,
-                                    color = if (active) Color(0xFF0A0D16) else TextPrimary,
+                                    color = if (active) Color(0xFFFFFFFF) else TextPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -2049,6 +2062,30 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                 }
             }
 
+            if (showShapes) {
+        // Quick Pixel Stamps
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeader(title = "Quick stamps", trailing = "Tap to add")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("Heart", "Star", "Smile", "Bolt", "Frame").forEach { kind ->
+                    val chipShape = RoundedCornerShape(999.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .clip(chipShape)
+                            .background(Color(0xFF141416))
+                            .border(1.dp, Color(0x26FFFFFF), chipShape)
+                            .clickable { KeychainBleManager.applyCanvasStamp(kind) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(kind, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+            }
             if (toolIdx >= 4) {
                 GlassSwitchRow(
                     title = "Filled shape",
@@ -2141,28 +2178,6 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                     onClick = { imagePicker.launch("image/*") },
                     modifier = Modifier.weight(1f)
                 )
-            }
-        }
-
-        // Quick Pixel Stamps
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionHeader(title = "Quick stamps", trailing = "Tap to add")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("Heart", "Star", "Smile", "Bolt", "Frame").forEach { kind ->
-                    val chipShape = RoundedCornerShape(999.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                            .clip(chipShape)
-                            .background(Color(0x16FFFFFF))
-                            .border(1.dp, Color(0x26FFFFFF), chipShape)
-                            .clickable { KeychainBleManager.applyCanvasStamp(kind) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(kind, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    }
-                }
             }
         }
 
@@ -2363,7 +2378,7 @@ private fun TimeTab(kState: KeychainState, isConnected: Boolean) {
                                                 KeychainPrefs.saveAlarms(ctx, next)
                                             },
                                             colors = SwitchDefaults.colors(
-                                                checkedThumbColor = Color(0xFF0A0D16),
+                                                checkedThumbColor = Color(0xFFFFFFFF),
                                                 checkedTrackColor = AccentPastel,
                                                 uncheckedThumbColor = Color(0xFFA0A6B8),
                                                 uncheckedTrackColor = Color(0x24FFFFFF),
@@ -2401,7 +2416,7 @@ private fun TimeTab(kState: KeychainState, isConnected: Boolean) {
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = if (kState.tmAlarm) "TIME'S UP" else tmFormatted,
+                            text = if (kState.tmAlarm) "TIME'S UP" else if (!hasActiveTimer) "%02d:%02d".format(customMin, customSec) else tmFormatted,
                             color = if (kState.tmAlarm) AccentDestructive else AccentWhite,
                             fontSize = 46.sp,
                             fontWeight = FontWeight.Bold
@@ -2457,7 +2472,7 @@ private fun TimeTab(kState: KeychainState, isConnected: Boolean) {
                                     .heightIn(min = 44.dp)
                                     .alpha(if (isConnected) 1f else 0.45f)
                                     .clip(chipShape)
-                                    .background(Color(0x16FFFFFF))
+                                    .background(Color(0xFF141416))
                                     .border(1.dp, Color(0x28FFFFFF), chipShape)
                                     .clickable(enabled = isConnected) {
                                         KeychainBleManager.sendCommand("TM,S,$secs")
@@ -2655,7 +2670,7 @@ private fun AddAlarmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF10131C),
+        containerColor = Color(0xFF141416),
         title = { Text("New alarm · $previewTime", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2860,7 +2875,17 @@ private fun AlertsTab(isConnected: Boolean, notifAccessOk: Boolean) {
 
             filteredApps.take(40).forEach { (pkg, label) ->
                 val on = pkg in allowedSet
+                val appIcon = remember(pkg) {
+                    try {
+                        val d = ctx.packageManager.getApplicationIcon(pkg)
+                        val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                        d.setBounds(0, 0, 96, 96)
+                        d.draw(AndroidCanvas(bmp))
+                        bmp.asImageBitmap()
+                    } catch (_: Exception) { null }
+                }
                 GlassSwitchRow(
+                    leading = appIcon,
                     title = label,
                     checked = on,
                     onCheckedChange = { checked ->
@@ -2924,7 +2949,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     DropdownMenu(
                         expanded = expandLeftMenu,
                         onDismissRequest = { expandLeftMenu = false },
-                        containerColor = Color(0xFF121622)
+                        containerColor = Color(0xFF18181A)
                     ) {
                         KeychainProtocol.MODE_LABELS.forEachIndexed { i, lbl ->
                             DropdownMenuItem(
@@ -2947,7 +2972,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                     DropdownMenu(
                         expanded = expandRightMenu,
                         onDismissRequest = { expandRightMenu = false },
-                        containerColor = Color(0xFF121622)
+                        containerColor = Color(0xFF18181A)
                     ) {
                         KeychainProtocol.MODE_LABELS.forEachIndexed { i, lbl ->
                             DropdownMenuItem(
@@ -3095,6 +3120,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                 )
             }
             GlassActionButton(
+                icon = Icons.Rounded.Warning,
                 text = "Put keychain to sleep",
                 destructive = true,
                 enabled = isConnected,
@@ -3133,7 +3159,7 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
     if (confirmSleep) {
         AlertDialog(
             onDismissRequest = { confirmSleep = false },
-            containerColor = Color(0xFF10131C),
+            containerColor = Color(0xFF141416),
             title = { Text("Put keychain to sleep?", color = TextPrimary) },
             text = { Text("Press the side button (D2) on the keychain whenever you want to wake it back up.", color = TextSecondary) },
             confirmButton = {
@@ -3183,7 +3209,7 @@ private fun PairSheetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF10131C),
+        containerColor = Color(0xFF141416),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = AccentPastel)
@@ -3257,7 +3283,7 @@ private fun PairSheetDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0x16FFFFFF))
+                                    .background(Color(0xFF141416))
                                     .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(14.dp))
                                     .clickable { KeychainBleManager.connect(entry.device) }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -3300,7 +3326,7 @@ private fun PairSheetDialog(
     if (confirmForget) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
-            containerColor = Color(0xFF10131C),
+            containerColor = Color(0xFF141416),
             title = { Text("Forget this keychain?", color = TextPrimary) },
             text = { Text("This disconnects and removes the saved Bluetooth pairing from your phone.", color = TextSecondary) },
             confirmButton = {
