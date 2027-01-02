@@ -197,7 +197,12 @@ private val GlassSurface = Color(0xFF141416)
 private val GlassBorderTop = Color(0x36FFFFFF)
 private val GlassBorderBottom = Color(0x12FFFFFF)
 private val AccentWhite = Color(0xFFF4F6FB)
-private val AccentPastel = Color(0xFFE8323A)      // Soft pastel periwinkle
+private var AccentPastel by mutableStateOf(Color(0xFFE8323A)) // red by default
+
+private val AccentChoices = listOf(
+    "Red" to 0xFFE8323AL, "Orange" to 0xFFD95B00L, "Green" to 0xFF1B8A4BL,
+    "Blue" to 0xFF2563EBL, "Purple" to 0xFF7C3AEDL, "Pink" to 0xFFD6336CL
+)
 private val AccentConnected = Color(0xFF8BE2B0)   // Calm pastel mint
 private val AccentDestructive = Color(0xFFFFFFFF) // Soft pastel rose
 private val TextPrimary = Color(0xFFF4F6FB)
@@ -215,6 +220,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AccentPastel = Color(getSharedPreferences("ui_theme", MODE_PRIVATE).getLong("accent", 0xFFE8323AL))
         enableEdgeToEdge()
         KeychainBleManager.init(this)
         if (hasBlePermissions(this)) {
@@ -491,7 +497,7 @@ private fun LiquidGlassBackdrop() {
         val c2 = Offset(w * (0.84f + 0.12f * sin(p2)), h * (0.44f + 0.10f * cos(p2)))
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFF6A6F).copy(alpha = 0.14f), Color.Transparent),
+                colors = listOf(AccentPastel.copy(alpha = 0.14f), Color.Transparent),
                 center = c2,
                 radius = w * 0.65f
             ),
@@ -1970,7 +1976,7 @@ private fun CanvasTab(kState: KeychainState, isConnected: Boolean) {
                     }
 
                     if (showGrid) {
-                        val gridCol = Color(0x44E8323A)
+                        val gridCol = AccentPastel.copy(alpha = 0.27f)
                         for (gx in 8 until 128 step 8) {
                             drawLine(gridCol, Offset(gx * pxW, 0f), Offset(gx * pxW, size.height), strokeWidth = 1f)
                         }
@@ -2937,6 +2943,25 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
     ) {
         // 1. Display Settings
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(title = "Accent colour")
+            val themeCtx = LocalContext.current
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                AccentChoices.forEach { (name, argb) ->
+                    val selected = AccentPastel == Color(argb)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(if (selected) 3.dp else 0.dp, if (selected) Color.White else Color.Transparent, CircleShape)
+                            .clickable(onClickLabel = name) {
+                                AccentPastel = Color(argb)
+                                themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
+                                    .edit().putLong("accent", argb).apply()
+                            }
+                    )
+                }
+            }
             SectionHeader(title = "Displays")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) {
