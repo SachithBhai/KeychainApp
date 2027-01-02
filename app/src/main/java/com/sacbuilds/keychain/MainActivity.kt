@@ -556,9 +556,6 @@ private fun TopBrandBar(
     onOpenPair: () -> Unit
 ) {
     val ctx = LocalContext.current
-    val logoResId = remember {
-        ctx.resources.getIdentifier("ic_launcher_logo", "drawable", ctx.packageName)
-    }
     val connected = connState == ConnectionState.CONNECTED
     val statusText = when (connState) {
         ConnectionState.CONNECTED -> kState.deviceName
@@ -576,36 +573,6 @@ private fun TopBrandBar(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (logoResId != 0) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFF6F6F2))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
-                        .padding(3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = logoResId),
-                        contentDescription = "sac.builds logo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(GlassSurface)
-                        .border(1.dp, GlassBorderTop, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = AccentPastel, modifier = Modifier.size(20.dp))
-                }
-            }
-            Spacer(Modifier.width(12.dp))
             Column {
                 Text(
                     text = "Keychain Studio",
@@ -2971,36 +2938,6 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
     ) {
         // 1. Display Settings
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(title = "Accent colour")
-            val themeCtx = LocalContext.current
-            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                AccentChoices.forEach { (name, argb) ->
-                    val selected = AccentPastel == Color(argb)
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(if (selected) 3.dp else 0.dp, if (selected) Color.White else Color.Transparent, CircleShape)
-                            .clickable(onClickLabel = name) {
-                                AccentPastel = Color(argb)
-                                themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
-                                    .edit().putLong("accent", argb).apply()
-                            }
-                    )
-                }
-            }
-            Text("Or pick any colour on the wheel", color = TextMuted, fontSize = 12.sp)
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                AccentWheel { color ->
-                    AccentPastel = color
-                    val argb = android.graphics.Color.argb(
-                        255, (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt()
-                    ).toLong() and 0xFFFFFFFFL
-                    themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
-                        .edit().putLong("accent", argb).apply()
-                }
-            }
             SectionHeader(title = "Displays")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -3191,6 +3128,39 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                 onClick = { confirmSleep = true },
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(title = "App settings", trailing = "Accent colour")
+            val themeCtx = LocalContext.current
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                AccentChoices.forEach { (name, argb) ->
+                    val selected = AccentPastel == Color(argb)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(if (selected) 3.dp else 0.dp, if (selected) Color.White else Color.Transparent, CircleShape)
+                            .clickable(onClickLabel = name) {
+                                AccentPastel = Color(argb)
+                                themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
+                                    .edit().putLong("accent", argb).apply()
+                            }
+                    )
+                }
+            }
+            Text("Or pick any colour on the wheel", color = TextMuted, fontSize = 12.sp)
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                AccentWheel { color ->
+                    AccentPastel = color
+                    val argb = android.graphics.Color.argb(
+                        255, (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt()
+                    ).toLong() and 0xFFFFFFFFL
+                    themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
+                        .edit().putLong("accent", argb).apply()
+                }
+            }
         }
 
         // 4. Collapsible Advanced Info
