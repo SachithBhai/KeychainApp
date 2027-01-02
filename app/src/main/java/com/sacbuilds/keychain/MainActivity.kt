@@ -199,6 +199,34 @@ private val GlassBorderBottom = Color(0x12FFFFFF)
 private val AccentWhite = Color(0xFFF4F6FB)
 private var AccentPastel by mutableStateOf(Color(0xFFE8323A)) // red by default
 
+// Hue = angle, strength = distance from the centre. Brightness is capped so white text stays readable.
+@Composable
+private fun AccentWheel(onPick: (Color) -> Unit) {
+    fun pick(x: Float, y: Float, size: Float) {
+        val r = size / 2f
+        val hue = (Math.toDegrees(kotlin.math.atan2((y - r).toDouble(), (x - r).toDouble())).toFloat() + 360f) % 360f
+        val sat = (kotlin.math.hypot(x - r, y - r) / r).coerceIn(0.25f, 1f)
+        onPick(Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, 0.85f))))
+    }
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .size(200.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { pick(it.x, it.y, size.width.toFloat()) }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    pick(change.position.x, change.position.y, size.width.toFloat())
+                }
+            }
+    ) {
+        val hues = (0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f % 360f, 1f, 0.85f))) }
+        drawCircle(androidx.compose.ui.graphics.Brush.sweepGradient(hues))
+        drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0xFFD9D9D9), Color.Transparent)))
+    }
+}
+
 private val AccentChoices = listOf(
     "Red" to 0xFFE8323AL, "Orange" to 0xFFD95B00L, "Green" to 0xFF1B8A4BL,
     "Blue" to 0xFF2563EBL, "Purple" to 0xFF7C3AEDL, "Pink" to 0xFFD6336CL
@@ -2960,6 +2988,17 @@ private fun ConfigTab(kState: KeychainState, isConnected: Boolean, batteryOk: Bo
                                     .edit().putLong("accent", argb).apply()
                             }
                     )
+                }
+            }
+            Text("Or pick any colour on the wheel", color = TextMuted, fontSize = 12.sp)
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                AccentWheel { color ->
+                    AccentPastel = color
+                    val argb = android.graphics.Color.argb(
+                        255, (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt()
+                    ).toLong() and 0xFFFFFFFFL
+                    themeCtx.getSharedPreferences("ui_theme", Context.MODE_PRIVATE)
+                        .edit().putLong("accent", argb).apply()
                 }
             }
             SectionHeader(title = "Displays")
