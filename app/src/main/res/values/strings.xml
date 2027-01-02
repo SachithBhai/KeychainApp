@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Keychain Studio</string>
-    <string name="service_name">Keychain Music &amp; Alerts Sync</string>
 </resources>

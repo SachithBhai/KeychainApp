@@ -18,16 +18,17 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK Artifact
+      - name: Upload KeychainStudio-APK
         uses: actions/upload-artifact@v4
         with:
           name: KeychainStudio-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

@@ -1,6 +1,25 @@
 package com.sacbuilds.keychain
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
 import java.net.HttpURLConnection
@@ -8,11 +27,12 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 
 object KeychainProtocol {
-    val SVC_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+    val SERVICE_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
     val CMD_UUID: UUID = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
     val STATE_UUID: UUID = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
     val LYRICS_UUID: UUID = UUID.fromString("6e400004-b5a3-f393-e0a9-e50e24dcca9e")
@@ -20,100 +40,28 @@ object KeychainProtocol {
     val CANVAS_UUID: UUID = UUID.fromString("6e400006-b5a3-f393-e0a9-e50e24dcca9e")
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-    const val LYRIC_MODE_TRANSLATE_EN = 0
-    const val LYRIC_MODE_HINGLISH = 1
-    const val LYRIC_MODE_ORIGINAL = 2
-
     val DEFAULT_FACES = listOf(
         "Flame", "Angry", "Smile", "Gengar", "Headlights", "Kiss",
         "Lighteyes", "Sleepy", "Smirkcry", "Sneezing", "Wheel",
         "Glitch_eye", "Love", "Meteor"
     )
 
-    // Fold Latin accents (e.g. Señorita -> Senorita) and strip unsupported glyphs cleanly
-    fun toOledAscii(raw: String, emptyFallback: String = ""): String {
-        if (raw.isBlank()) return ""
-        val pre = raw
-            .replace("\u2018", "'").replace("\u2019", "'")
-            .replace("\u201C", "\"").replace("\u201D", "\"")
-            .replace("\u2013", "-").replace("\u2014", "-")
-            .replace("\u2026", "...").replace("\u00B7", "-")
-            .replace("\u266A", "~").replace("\u266B", "~")
-        val normalized = Normalizer.normalize(pre, Normalizer.Form.NFD)
-        val sb = StringBuilder(normalized.length)
-        for (ch in normalized) {
-            val code = ch.code
-            if (code == 10 || (code in 32..126)) {
-                sb.append(ch)
-            }
-        }
-        val cleaned = sb.toString().replace(Regex("[ \t]+"), " ").trim()
-        return if (cleaned.isNotEmpty()) cleaned else emptyFallback
-    }
-
-    fun screenModeLabel(mode: Int): String = when (mode) {
-        0 -> "Auto"
-        1 -> "Face"
-        2 -> "Lyrics"
-        3 -> "Clock"
-        4 -> "Weather"
-        5 -> "Pair"
-        6 -> "Canvas"
-        7 -> "Off"
-        else -> "Auto"
-    }
-
-    fun lyricAnimLabel(mode: Int): String = when (mode % 3) {
-        0 -> "Slide"
-        1 -> "Type"
-        else -> "Wave"
-    }
-
-    fun wmoToOwm(wmo: Int): Int = when {
-        wmo == 0 -> 800
-        wmo <= 2 -> 801
-        wmo == 3 -> 803
-        wmo == 45 || wmo == 48 -> 741
-        wmo in 51..67 -> 500
-        wmo in 71..77 -> 600
-        wmo in 80..82 -> 521
-        wmo >= 95 -> 211
-        else -> 803
-    }
-
-    // Blocks OTPs, verification codes, banking & UPI transaction alerts from glowing on OLED
-    private val OTP_REGEX = Regex(
-        "\\b(otp|one[\\s-]?time|verification\\s+code|security\\s+code|login\\s+code|passcode|mpin|upi\\s+pin|cvv|secret\\s+code|do\\s+not\\s+share|2fa|auth\\s+code)\\b",
-        RegexOption.IGNORE_CASE
-    )
-    private val BANK_PKG_HINTS = listOf(
-        "bank", "paytm", "phonepe", "gpay", "paisa", "cred", "hdfc", "icici",
-        "sbi", "axis", "kotak", "bhim", "authenticator", "authy"
+    val MODE_LABELS = listOf(
+        "Auto cycle", "Face only", "Music & lyrics", "Clock",
+        "Weather", "Pairing card", "Canvas", "Screen off"
     )
 
-    fun isSensitiveOtpOrBank(pkg: String, title: String, msg: String): Boolean {
-        val lowPkg = pkg.lowercase(Locale.US)
-        if (BANK_PKG_HINTS.any { lowPkg.contains(it) }) return true
-        val combined = "$title $msg"
-        if (OTP_REGEX.containsMatchIn(combined)) return true
-        if (Regex("\\b\\d{4,8}\\b").containsMatchIn(combined) &&
-            Regex("\\b(code|pin|verify|login|valid|expire|transaction|debited|credited|rs\\.?|inr)\\b", RegexOption.IGNORE_CASE)
-                .containsMatchIn(combined)
-        ) {
-            return true
-        }
-        return false
-    }
+    val LYRIC_ANIM_LABELS = listOf("Slide", "Type", "Wave")
+    val LYRIC_MODE_LABELS = listOf("Translate EN", "Hinglish", "Original")
 }
 
-enum class ConnectionState {
-    DISCONNECTED, SCANNING, CONNECTING, PAIRING, CONNECTED
-}
+enum class ConnectionState { DISCONNECTED, SCANNING, CONNECTING, PAIRING, CONNECTED }
 
-data class ScannedKeychain(
+data class ScanEntry(
     val name: String,
     val address: String,
-    val rssi: Int
+    val rssi: Int,
+    val device: android.bluetooth.BluetoothDevice
 )
 
 data class KeychainState(
@@ -127,13 +75,13 @@ data class KeychainState(
     val invDraw: Boolean = false,
     val brightness: Int = 200,
     val stayOnMusic: Boolean = true,
-    val lyricOffsetDeciSec: Int = 0,
+    val lyricOffsetDeci: Int = 0,
     val modeL: Int = 1,
     val modeR: Int = 0,
-    val mirrorRight: Boolean = true,
+    val mirrorR: Boolean = true,
     val burnShift: Boolean = true,
     val nightDim: Boolean = true,
-    val isNightDimmed: Boolean = false,
+    val nightDimActive: Boolean = false,
     val lyricAnim: Int = 0,
     val deviceName: String = "Keychain",
     val tzMin: Int = 330,
@@ -141,7 +89,7 @@ data class KeychainState(
     val nightFrom: Int = 0,
     val nightTo: Int = 6,
     val scrollSpd: Int = 30,
-    val city: String = "BLR",
+    val city: String = "Bengaluru",
     val ecoMode: Boolean = false,
     val idleOffMin: Int = 0,
     val swRun: Boolean = false,
@@ -153,225 +101,424 @@ data class KeychainState(
     val musicPlaying: Boolean = false,
     val musicPaused: Boolean = false,
     val hasLyrics: Boolean = false,
-    val hasSynced: Boolean = false,
-    val tempC: Float = 0f,
+    val hasSyncedLyrics: Boolean = false,
+    val tempC: Float? = null,
     val humidity: Int = -1,
-    val weatherCode: Int = 800,
+    val wcode: Int = 800,
     val trackTitle: String = "Nothing Playing",
     val trackArtist: String = "Play music on any app for live lyrics",
     val liveLyric: String = "Waiting for music..."
 )
 
+data class KeychainAlarm(
+    val id: String = UUID.randomUUID().toString(),
+    val hour: Int = 7,
+    val minute: Int = 30,
+    val label: String = "Alarm",
+    val enabled: Boolean = true,
+    val repeatDaily: Boolean = false
+)
+
+// =============================================================================
+//  Phone Alarm & Timer Beep Engine (Audio + Vibration on Phone, Synced w/ OLED)
+// =============================================================================
+object PhoneAlarmPlayer {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _isRinging = MutableStateFlow(false)
+    val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
+
+    private val _activeReason = MutableStateFlow<String?>(null)
+    val activeReason: StateFlow<String?> = _activeReason.asStateFlow()
+
+    private var activeRingtone: Ringtone? = null
+    private var beepFallbackJob: Job? = null
+    private var autoStopJob: Job? = null
+    private var activeVibrator: Vibrator? = null
+    @Volatile private var lastFiredAlarmStamp = ""
+
+    @Synchronized
+    fun startRinging(ctx: Context, reason: String) {
+        val appCtx = ctx.applicationContext
+        stopInternal()
+        _isRinging.value = true
+        _activeReason.value = reason
+
+        // 1. Play system alarm sound on USAGE_ALARM channel (falls back to tone beeps)
+        var ringStarted = false
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            if (uri != null) {
+                val rt = RingtoneManager.getRingtone(appCtx, uri)
+                if (rt != null) {
+                    rt.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= 28) rt.isLooping = true
+                    rt.play()
+                    activeRingtone = rt
+                    ringStarted = true
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (!ringStarted) {
+            beepFallbackJob = scope.launch {
+                val tg = try { ToneGenerator(AudioManager.STREAM_ALARM, 95) } catch (_: Exception) { null }
+                try {
+                    while (isActive && _isRinging.value) {
+                        tg?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 420)
+                        delay(780L)
+                    }
+                } finally {
+                    try { tg?.release() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        // 2. Repeating alarm vibration pulse
+        try {
+            val vib = if (Build.VERSION.SDK_INT >= 31) {
+                (appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appCtx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            activeVibrator = vib
+            val pattern = longArrayOf(0L, 450L, 350L, 450L, 800L)
+            vib?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        } catch (_: Exception) {}
+
+        // 3. Auto-silence after 45 seconds so it never rings indefinitely
+        autoStopJob = scope.launch {
+            delay(45_000L)
+            stopRinging()
+        }
+    }
+
+    @Synchronized
+    fun stopRinging() {
+        stopInternal()
+        _isRinging.value = false
+        _activeReason.value = null
+    }
+
+    private fun stopInternal() {
+        autoStopJob?.cancel(); autoStopJob = null
+        beepFallbackJob?.cancel(); beepFallbackJob = null
+        try { activeRingtone?.stop() } catch (_: Exception) {}
+        activeRingtone = null
+        try { activeVibrator?.cancel() } catch (_: Exception) {}
+        activeVibrator = null
+    }
+
+    fun checkScheduledAlarms(ctx: Context) {
+        val alarms = KeychainPrefs.getAlarms(ctx)
+        if (alarms.none { it.enabled }) return
+        val cal = Calendar.getInstance()
+        val curH = cal.get(Calendar.HOUR_OF_DAY)
+        val curM = cal.get(Calendar.MINUTE)
+        val dayKey = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}-$curH-$curM"
+
+        var changed = false
+        val updated = alarms.map { alarm ->
+            val stamp = "${alarm.id}|$dayKey"
+            if (alarm.enabled && alarm.hour == curH && alarm.minute == curM && stamp != lastFiredAlarmStamp) {
+                lastFiredAlarmStamp = stamp
+                val timeStr = String.format(Locale.US, "%02d:%02d", alarm.hour, alarm.minute)
+                val titleStr = alarm.label.ifBlank { "Alarm $timeStr" }
+                startRinging(ctx, "$titleStr ($timeStr)")
+                KeychainBleManager.pushNotification(
+                    app = "ALARM",
+                    title = timeStr,
+                    msg = alarm.label.ifBlank { "Alarm ringing! Tap Stop on phone." },
+                    sec = 60,
+                    pin = true
+                )
+                if (!alarm.repeatDaily) {
+                    changed = true
+                    alarm.copy(enabled = false)
+                } else {
+                    alarm
+                }
+            } else {
+                alarm
+            }
+        }
+        if (changed) {
+            KeychainPrefs.saveAlarms(ctx, updated)
+        }
+    }
+}
+
+// =============================================================================
+//  OTP & Banking Privacy Filter
+// =============================================================================
+object NotificationPrivacyFilter {
+    private val SENSITIVE_KEYWORDS = listOf(
+        "otp", "one time password", "one-time password", "verification code",
+        "security code", "passcode", "login code", "auth code", "2fa", "cvv",
+        "mpin", "upi pin", "do not share", "debited", "credited", "a/c", "acct"
+    )
+    private val CODE_DIGITS = Regex("\\b\\d{4,8}\\b")
+    private val BANK_PACKAGES = listOf(
+        "hdfc", "icici", "sbi", "axis", "kotak", "paytm", "phonepe",
+        "paisa", "cred", "bharatpe", "authenticator", "authy"
+    )
+
+    fun isSensitive(pkg: String, title: String, body: String): Boolean {
+        val lowPkg = pkg.lowercase(Locale.US)
+        if (BANK_PACKAGES.any { lowPkg.contains(it) }) return true
+        val combined = "$title $body".lowercase(Locale.US)
+        if (SENSITIVE_KEYWORDS.any { combined.contains(it) }) return true
+        if ((combined.contains("code") || combined.contains("pin") || combined.contains("verify")) &&
+            CODE_DIGITS.containsMatchIn(combined)
+        ) return true
+        return false
+    }
+}
+
+// =============================================================================
+//  ASCII Sanitizer & Accent Normalizer for Adafruit_GFX 5x7 Font
+// =============================================================================
+fun toOledAscii(src: String, keepNewlines: Boolean = false, fallbackIfEmpty: String = ""): String {
+    if (src.isBlank()) return fallbackIfEmpty
+    val normalized = Normalizer.normalize(src, Normalizer.Form.NFKD)
+        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+    val sb = StringBuilder(normalized.length)
+    for (ch in normalized) {
+        when {
+            ch == '\n' && keepNewlines -> sb.append('\n')
+            ch == '\r' -> Unit
+            ch.code in 32..126 -> sb.append(ch)
+            ch == '\u2018' || ch == '\u2019' -> sb.append('\'')
+            ch == '\u201C' || ch == '\u201D' -> sb.append('"')
+            ch == '\u2013' || ch == '\u2014' || ch == '\u00B7' || ch == '\u2022' -> sb.append('-')
+            ch == '\u2026' -> sb.append("...")
+            ch == '\u266A' || ch == '\u266B' -> sb.append('~')
+        }
+    }
+    val out = sb.toString().trim()
+    return if (out.isEmpty()) fallbackIfEmpty else out
+}
+
 // =============================================================================
 //  Hindi -> English Lyric Translator + Offline Devanagari -> Hinglish Engine
 // =============================================================================
-object LyricsTranslator {
-    // Strictly unambiguous Hindi/Urdu Hinglish tokens (zero common English words like "the"/"main"/"sun")
+object LyricTranslator {
+    // Strictly unambiguous Hindi/Urdu words (zero common English collisions like "the"/"main"/"sun")
     private val HINGLISH_WORDS = setOf(
-        "tum", "tumhe", "tumhara", "tumhari", "tera", "teri", "tere", "tujhe", "tujhse", "tujhko",
-        "mera", "meri", "mere", "mujhe", "mujhse", "mujhko", "apna", "apni", "apne",
-        "dil", "pyaar", "pyar", "ishq", "mohabbat", "jaan", "zindagi", "duniya", "khuda", "rabba",
-        "nahi", "nahin", "kyun", "kya", "kaise", "kahan", "kabhi", "hamesha", "sirf", "bahut",
-        "hain", "hai", "tha", "thi", "hoga", "hogi", "raha", "rahi", "rahe", "gaya", "gayi",
-        "aaja", "chala", "dekha", "dekh", "sunle", "bol", "karna", "hona", "milna", "jeena", "marna",
-        "saath", "paas", "door", "raat", "subah", "shaam", "chand", "taare", "aankhein", "aankhon",
-        "khwaab", "yaad", "yaadein", "dard", "aansu", "muskaan", "khushi", "gham", "safar", "manzil",
-        "sajna", "maahi", "sanam", "mehboob", "yaar", "dost", "waqt", "lamha", "lamhe", "chahat"
+        "tum", "tera", "teri", "tere", "mera", "meri", "mere", "dil", "pyaar", "pyar",
+        "ishq", "mohabbat", "zindagi", "duniya", "khuda", "yaar", "yaad", "raat",
+        "subah", "sapna", "sapne", "aankhein", "aankhon", "khwab", "jaan", "sanam",
+        "mehboob", "dhadkan", "saath", "humsafar", "lamha", "lamhe", "waqt",
+        "kyun", "kya", "nahi", "nahin", "hoon", "hain", "hai", "tha", "thi",
+        "tujhe", "mujhe", "humko", "tumko", "tere", "meri", "mere", "humne",
+        "tumne", "kuch", "kabhi", "abhi", "bhi", "phir", "chalo", "chale",
+        "jaana", "aana", "milna", "rasta", "raaste", "manzil", "baarish", "hawa",
+        "chaand", "taare", "aasmaan", "zameen", "khushi", "gham", "dard", "aansu",
+        "muskaan", "deewana", "deewani", "pagal", "bewafa", "junoon", "sukoon",
+        "rehna", "kehna", "sunna", "dekhna", "chahoon", "chahta", "chahti",
+        "lagta", "lagti", "hota", "hoti", "karna", "karke", "mera", "apna", "apni",
+        "sabse", "jitna", "utna", "kaise", "jaise", "waise", "yahaan", "wahaan",
+        "kahaan", "jahaan", "har", "ek", "do", "teen", "baar", "saal", "din"
     )
 
-    private val DEVANAGARI_VOWELS = mapOf(
-        '\u0905' to "a", '\u0906' to "aa", '\u0907' to "i", '\u0908' to "ee",
-        '\u0909' to "u", '\u090A' to "oo", '\u090B' to "ri", '\u090F' to "e",
-        '\u0910' to "ai", '\u0913' to "o", '\u0914' to "au", '\u090D' to "e", '\u0911' to "o"
+    private val DEV_CONSONANTS = mapOf(
+        'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "ng",
+        'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "ny",
+        'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+        'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+        'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+        'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v", 'श' to "sh",
+        'ष' to "sh", 'स' to "s", 'ह' to "h", 'ळ' to "l",
+        'क़' to "q", 'ख़' to "kh", 'ग़' to "gh", 'ज़' to "z", 'ड़' to "r", 'ढ़' to "rh", 'फ़' to "f"
     )
 
-    private val DEVANAGARI_CONSONANTS = mapOf(
-        '\u0915' to "k", '\u0916' to "kh", '\u0917' to "g", '\u0918' to "gh", '\u0919' to "ng",
-        '\u091A' to "ch", '\u091B' to "chh", '\u091C' to "j", '\u091D' to "jh", '\u091E' to "ny",
-        '\u091F' to "t", '\u0920' to "th", '\u0921' to "d", '\u0922' to "dh", '\u0923' to "n",
-        '\u0924' to "t", '\u0925' to "th", '\u0926' to "d", '\u0927' to "dh", '\u0928' to "n",
-        '\u0929' to "n", '\u092A' to "p", '\u092B' to "ph", '\u092C' to "b", '\u092D' to "bh",
-        '\u092E' to "m", '\u092F' to "y", '\u0930' to "r", '\u0931' to "r", '\u0932' to "l",
-        '\u0933' to "l", '\u0935' to "v", '\u0936' to "sh", '\u0937' to "sh", '\u0938' to "s",
-        '\u0939' to "h", '\u0958' to "q", '\u0959' to "kh", '\u095A' to "gh", '\u095B' to "z",
-        '\u095C' to "r", '\u095D' to "rh", '\u095E' to "f", '\u095F' to "y"
+    private val DEV_VOWELS = mapOf(
+        'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "ee", 'उ' to "u", 'ऊ' to "oo",
+        'ऋ' to "ri", 'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ऑ' to "o"
     )
 
-    private val DEVANAGARI_MATRAS = mapOf(
-        '\u093E' to "a", '\u093F' to "i", '\u0940' to "ee", '\u0941' to "u", '\u0942' to "oo",
-        '\u0943' to "ri", '\u0945' to "e", '\u0947' to "e", '\u0948' to "ai",
-        '\u0949' to "o", '\u094B' to "o", '\u094C' to "au"
+    private val DEV_MATRAS = mapOf(
+        'ा' to "aa", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo",
+        'ृ' to "ri", 'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au", 'ॉ' to "o"
     )
 
-    private val LRC_TAG_REGEX = Regex("^((?:\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?\\])+)(.*)$")
+    private val LRC_TAG = Regex("^((?:\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\])+)\\s*(.*)$")
 
-    fun containsDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
+    fun hasDevanagari(text: String): Boolean = text.any { it.code in 0x0900..0x097F }
 
-    fun looksLikeHinglish(text: String): Boolean {
-        val words = Regex("[a-zA-Z]+").findAll(text.lowercase(Locale.US)).map { it.value }.toList()
-        if (words.size < 4) return false
-        val distinctHits = words.filter { it in HINGLISH_WORDS }.toSet().size
-        return distinctHits >= 2
+    fun looksHindiOrHinglish(text: String): Boolean {
+        if (hasDevanagari(text)) return true
+        val words = Regex("[a-zA-Z]{2,}")
+            .findAll(text.lowercase(Locale.US))
+            .map { it.value }
+            .toSet()
+        var distinctHits = 0
+        for (w in words) {
+            if (w in HINGLISH_WORDS) {
+                distinctHits++
+                if (distinctHits >= 2) return true
+            }
+        }
+        return false
     }
 
     fun transliterateDevanagari(input: String): String {
-        val sb = StringBuilder(input.length)
+        val sb = StringBuilder(input.length * 2)
+        val n = input.length
         var i = 0
-        while (i < input.length) {
-            val c = input[i]
+        while (i < n) {
+            val ch = input[i]
             when {
-                c in DEVANAGARI_VOWELS -> sb.append(DEVANAGARI_VOWELS[c])
-                c in DEVANAGARI_CONSONANTS -> {
-                    var base = DEVANAGARI_CONSONANTS[c]!!
-                    // Handle Nukta (e.g. क + ़ -> q, फ + ़ -> f, ज + ़ -> z)
-                    if (i + 1 < input.length && input[i + 1] == '\u093C') {
-                        base = when (c) {
-                            '\u0915' -> "q"
-                            '\u0916' -> "kh"
-                            '\u0917' -> "gh"
-                            '\u091C' -> "z"
-                            '\u0921' -> "r"
-                            '\u0922' -> "rh"
-                            '\u092B' -> "f"
-                            else -> base
-                        }
-                        i++
-                    }
-                    sb.append(base)
-                    val next = if (i + 1 < input.length) input[i + 1] else '\u0000'
+                ch in DEV_VOWELS -> { sb.append(DEV_VOWELS[ch]); i++ }
+                ch in DEV_CONSONANTS -> {
+                    sb.append(DEV_CONSONANTS[ch])
+                    val next = if (i + 1 < n) input[i + 1] else '\u0000'
                     when {
-                        next == '\u094D' -> i++ // Halant suppresses inherent 'a'
-                        next in DEVANAGARI_MATRAS -> {
-                            sb.append(DEVANAGARI_MATRAS[next])
+                        next == '्' -> i += 2
+                        next in DEV_MATRAS -> { sb.append(DEV_MATRAS[next]); i += 2 }
+                        next == '़' -> i += 2
+                        else -> {
+                            val endOfWord = (next == '\u0000' || next.isWhitespace() || next in ",.!?;:|[]()")
+                            if (!endOfWord) sb.append('a')
                             i++
-                        }
-                        next in '\u0900'..'\u097F' && next != '\u0964' && next != '\u0965' -> {
-                            sb.append('a')
                         }
                     }
                 }
-                c == '\u0901' || c == '\u0902' -> sb.append('n')
-                c == '\u0903' -> sb.append('h')
-                c == '\u0964' || c == '\u0965' -> sb.append('.')
-                c in '\u0966'..'\u096F' -> sb.append(('0'.code + (c.code - 0x0966)).toChar())
-                else -> sb.append(c)
+                ch in DEV_MATRAS -> { sb.append(DEV_MATRAS[ch]); i++ }
+                ch == 'ं' || ch == 'ँ' -> { sb.append('n'); i++ }
+                ch == 'ः' -> { sb.append('h'); i++ }
+                ch == '।' -> { sb.append('.'); i++ }
+                ch.code in 0x0966..0x096F -> { sb.append(('0'.code + (ch.code - 0x0966)).toChar()); i++ }
+                else -> { sb.append(ch); i++ }
             }
-            i++
         }
         return sb.toString()
     }
 
-    private fun cacheFile(ctx: Context, key: String): File {
-        val dir = File(ctx.filesDir, "lyrics_cache").apply { mkdirs() }
-        val hash = MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
+    fun processLyricsForOled(ctx: Context, rawLrc: String, mode: Int): String {
+        // mode: 0 = Translate EN, 1 = Offline Hinglish, 2 = Original ASCII
+        if (rawLrc.isBlank()) return ""
+        if (mode == 2) return toOledAscii(rawLrc, keepNewlines = true)
+
+        val isDev = hasDevanagari(rawLrc)
+        val isHindi = isDev || looksHindiOrHinglish(rawLrc)
+        if (!isHindi) return toOledAscii(rawLrc, keepNewlines = true)
+
+        if (mode == 1) {
+            val out = if (isDev) transliterateDevanagari(rawLrc) else rawLrc
+            return toOledAscii(out, keepNewlines = true)
+        }
+
+        // Mode 0: Translate Hindi/Hinglish -> English with persistent on-device cache
+        val cacheFile = cacheFileFor(ctx, "en_v2_$rawLrc")
+        if (cacheFile.isFile) {
+            val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (!cached.isNullOrBlank()) return cached
+        }
+
+        val translated = translateLrcToEnglish(rawLrc)
+        if (!translated.isNullOrBlank()) {
+            val clean = toOledAscii(translated, keepNewlines = true)
+            if (clean.isNotBlank()) {
+                runCatching { cacheFile.writeText(clean, Charsets.UTF_8) }
+                return clean
+            }
+        }
+
+        // Offline / rate-limit fallback -> Hinglish transliteration
+        val fallback = if (isDev) transliterateDevanagari(rawLrc) else rawLrc
+        return toOledAscii(fallback, keepNewlines = true)
+    }
+
+    private fun cacheFileFor(ctx: Context, key: String): File {
+        val dir = File(ctx.filesDir, "lrc_trans_cache").apply { mkdirs() }
+        val hash = MessageDigest.getInstance("SHA-1")
+            .digest(key.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return File(dir, "$hash.lrc")
     }
 
-    fun processLyrics(ctx: Context, trackKey: String, rawLrc: String, mode: Int): String {
-        if (rawLrc.isBlank()) return rawLrc
-        val hasDev = containsDevanagari(rawLrc)
-        val isHinglish = !hasDev && looksLikeHinglish(rawLrc)
-
-        if (mode == KeychainProtocol.LYRIC_MODE_ORIGINAL) {
-            return if (hasDev) transliterateDevanagari(rawLrc) else rawLrc
-        }
-
-        if (mode == KeychainProtocol.LYRIC_MODE_HINGLISH) {
-            return if (hasDev) transliterateDevanagari(rawLrc) else rawLrc
-        }
-
-        // Mode 0: Translate Hindi (Devanagari or Hinglish) -> English
-        if (!hasDev && !isHinglish) return rawLrc
-
-        val cache = cacheFile(ctx, "en|$trackKey")
-        if (cache.isFile && cache.length() > 4) {
-            return cache.readText(Charsets.UTF_8)
-        }
-
-        val translated = translatePreservingTimestamps(rawLrc, if (hasDev) "hi" else "hi")
-        if (translated != null && translated.isNotBlank()) {
-            try { cache.writeText(translated, Charsets.UTF_8) } catch (_: Exception) {}
-            return translated
-        }
-
-        // Offline / rate-limit fallback -> clean offline Hinglish so OLED never goes blank
-        return if (hasDev) transliterateDevanagari(rawLrc) else rawLrc
-    }
-
-    private fun translatePreservingTimestamps(lrc: String, srcLang: String): String? {
-        val lines = lrc.lines()
-        val parsed = ArrayList<Pair<String, String>>(lines.size)
-        val uniqueTexts = LinkedHashSet<String>()
-
+    private fun translateLrcToEnglish(rawLrc: String): String? {
+        val lines = rawLrc.lines()
+        val prefixes = ArrayList<String>(lines.size)
+        val bodies = ArrayList<String>(lines.size)
         for (line in lines) {
-            val m = LRC_TAG_REGEX.matchEntire(line.trim())
+            val m = LRC_TAG.matchEntire(line.trim())
             if (m != null) {
-                val tag = m.groupValues[1]
-                val body = m.groupValues[2].trim()
-                parsed.add(tag to body)
-                if (body.isNotEmpty() && !body.startsWith("[")) uniqueTexts.add(body)
+                prefixes.add(m.groupValues[1])
+                bodies.add(m.groupValues[2].trim())
             } else {
-                val trimmed = line.trim()
-                parsed.add("" to trimmed)
-                if (trimmed.isNotEmpty() && !trimmed.startsWith("[")) uniqueTexts.add(trimmed)
+                prefixes.add("")
+                bodies.add(line.trim())
             }
         }
 
-        if (uniqueTexts.isEmpty()) return lrc
+        val outBodies = bodies.toMutableList()
+        val batchIndices = ArrayList<Int>()
+        val batchTexts = ArrayList<String>()
+        var batchChars = 0
 
-        val translationMap = HashMap<String, String>()
-        val uniqueList = uniqueTexts.toList()
-        var idx = 0
-        while (idx < uniqueList.size) {
-            val batch = ArrayList<String>()
-            var charBudget = 0
-            while (idx < uniqueList.size && batch.size < 18 && charBudget + uniqueList[idx].length < 900) {
-                batch.add(uniqueList[idx])
-                charBudget += uniqueList[idx].length + 2
-                idx++
-            }
-            val joined = batch.joinToString("\n")
-            val result = callGoogleTranslate(joined, srcLang) ?: return null
-            val outLines = result.lines()
-            if (outLines.size == batch.size) {
-                for (k in batch.indices) {
-                    translationMap[batch[k]] = outLines[k].trim()
-                }
-            } else {
-                // Mismatch fallback: map best-effort or leave transliterated
-                for (k in batch.indices) {
-                    translationMap[batch[k]] = outLines.getOrNull(k)?.trim() ?: batch[k]
+        fun flushBatch(): Boolean {
+            if (batchTexts.isEmpty()) return true
+            val joined = batchTexts.joinToString("\n")
+            val trans = callGoogleTranslate(joined) ?: return false
+            val parts = trans.split("\n")
+            for (k in batchIndices.indices) {
+                if (k < parts.size && parts[k].isNotBlank()) {
+                    outBodies[batchIndices[k]] = parts[k].trim()
                 }
             }
+            batchIndices.clear()
+            batchTexts.clear()
+            batchChars = 0
+            return true
         }
 
-        return parsed.joinToString("\n") { (tag, body) ->
-            val mapped = if (body.isEmpty()) "" else (translationMap[body] ?: body)
-            if (tag.isNotEmpty()) "$tag$mapped" else mapped
+        for (i in bodies.indices) {
+            val b = bodies[i]
+            if (b.isBlank() || b == "~ ..." || b.startsWith("[")) continue
+            if (batchChars + b.length > 900 || batchTexts.size >= 24) {
+                if (!flushBatch()) return null
+            }
+            batchIndices.add(i)
+            batchTexts.add(b)
+            batchChars += b.length + 1
         }
+        if (!flushBatch()) return null
+
+        val sb = StringBuilder()
+        for (i in lines.indices) {
+            val p = prefixes[i]
+            val b = outBodies[i]
+            if (p.isNotEmpty()) sb.append(p).append(b).append('\n')
+            else if (b.isNotEmpty()) sb.append(b).append('\n')
+        }
+        return sb.toString().trim()
     }
 
-    private fun callGoogleTranslate(text: String, sl: String): String? {
+    private fun callGoogleTranslate(text: String): String? {
         return try {
             val q = URLEncoder.encode(text, "UTF-8")
-            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=en&dt=t&q=$q")
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=hi&tl=en&dt=t&q=$q")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4500
-                readTimeout = 4500
+                readTimeout = 5500
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             if (conn.responseCode != 200) return null
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val outer = JSONArray(body)
-            val segments = outer.getJSONArray(0)
-            val out = StringBuilder()
-            for (i in 0 until segments.length()) {
-                val seg = segments.optJSONArray(i)
-                val piece = seg?.optString(0, "") ?: ""
-                out.append(piece)
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONArray(body).getJSONArray(0)
+            val sb = StringBuilder()
+            for (i in 0 until arr.length()) {
+                sb.append(arr.getJSONArray(i).optString(0, ""))
             }
-            out.toString().trim()
+            sb.toString()
         } catch (_: Exception) {
             null
         }
